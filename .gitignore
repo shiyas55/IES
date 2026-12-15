@@ -16,3 +16,6 @@ backups/
 *.xlsx
 *.lnk
 .vercel/
+
+.vercel
+.env*
