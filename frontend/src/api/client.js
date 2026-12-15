@@ -1,6 +1,6 @@
 const API_ROOT = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 const API_BASE = `${API_ROOT}/api`;
-const DEFAULT_TIMEOUT_MS = 15000;
+const DEFAULT_TIMEOUT_MS = 25000;
 
 export function getStoredToken() {
   return localStorage.getItem("ies_auth_token") || "";

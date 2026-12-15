@@ -144,59 +144,88 @@ def _parse_date_param(raw: str | None, fallback: date | None = None) -> date | N
 
 
 def _build_sync_status_payload() -> dict:
+    from django.db import connections
+
     policy = AttendancePolicy.get_solo()
-    probe = probe_smartoffice_status(policy.smartoffice_mdb_path)
-    last_success = (
-        SyncLog.objects.filter(status__in=[SyncLog.STATUS_SUCCESS, SyncLog.STATUS_PARTIAL])
-        .order_by("-finished_at")
-        .first()
+    on_vercel = bool(os.getenv("VERCEL"))
+    is_postgres = "postgresql" in connections.databases.get("default", {}).get("ENGINE", "")
+    probe = (
+        {"reachable": False, "mdb_path": "", "ldb_active": False, "modified_at": None}
+        if (on_vercel or is_postgres)
+        else probe_smartoffice_status(policy.smartoffice_mdb_path)
     )
-    last_any = SyncLog.objects.order_by("-started_at").first()
-    failed_imports = SyncLog.objects.filter(status=SyncLog.STATUS_FAILED).count()
-    total_records = AttendanceRecord.objects.count()
-    phys_device = Device.objects.filter(is_virtual=False).first()
+    hb = ServiceHeartbeat.objects.filter(service_name="sync_worker").first()
+    phys_device = Device.objects.filter(is_virtual=False).order_by("-is_real_time", "id").first()
+    health = DeviceHealth.objects.filter(device=phys_device).first() if phys_device else DeviceHealth.objects.first()
 
     local_mdb = bool(probe["reachable"])
-    recent_remote = bool(
-        not local_mdb
-        and last_success
-        and last_success.mode == SyncLog.MODE_LIVE_DB
-        and last_success.finished_at
-        and (timezone.now() - last_success.finished_at) <= timedelta(minutes=15)
+    hb_recent = bool(
+        hb
+        and hb.last_heartbeat_at
+        and (timezone.now() - hb.last_heartbeat_at) <= timedelta(minutes=15)
+        and hb.status != ServiceHeartbeat.STATUS_STOPPED
     )
-    connected = local_mdb or recent_remote
-    if local_mdb:
-        mode = "LIVE_DB"
-    elif recent_remote:
+    if on_vercel or is_postgres:
+        connected = True
         mode = "CLOUD_SYNC"
+        last_success_ts = (
+            (hb.last_cloud_sync_at or hb.last_heartbeat_at)
+            if hb
+            else (health.last_successful_fetch_at if health else None)
+        )
+        last_status = hb.status if hb else "CONNECTED"
+        last_error = hb.last_error if hb else ""
     else:
-        mode = "IMPORT_MODE"
+        last_success = (
+            SyncLog.objects.filter(status__in=[SyncLog.STATUS_SUCCESS, SyncLog.STATUS_PARTIAL])
+            .order_by("-finished_at")
+            .first()
+        )
+        last_any = SyncLog.objects.order_by("-started_at").first()
+        essl_live = bool(
+            health
+            and health.is_reachable
+            and health.last_successful_fetch_at
+            and (timezone.now() - health.last_successful_fetch_at) <= timedelta(minutes=10)
+        )
+        connected = local_mdb or hb_recent or essl_live
+        mode = "LIVE_DB" if (local_mdb or essl_live) else "IMPORT_MODE"
+        last_success_ts = (
+            (last_success.finished_at if last_success else None)
+            or (health.last_successful_fetch_at if health else None)
+        )
+        last_status = last_any.status if last_any else (hb.status if hb else None)
+        last_error = last_any.error_message if last_any and last_any.status == SyncLog.STATUS_FAILED else ""
 
     return {
         "mode": mode,
         "connected": connected,
+        "worker_online": hb_recent,
         "mdb_reachable": probe["reachable"],
         "mdb_path": probe["mdb_path"],
         "ldb_active": probe["ldb_active"],
         "mdb_modified_at": probe["modified_at"],
-        "last_successful_sync": last_success.finished_at if last_success else None,
-        "last_sync_status": last_any.status if last_any else None,
-        "last_sync_error": last_any.error_message if last_any and last_any.status == SyncLog.STATUS_FAILED else "",
-        "total_records_imported": total_records,
+        "last_successful_sync": last_success_ts,
+        "last_sync_status": last_status,
+        "last_sync_error": last_error,
+        "total_records_imported": AttendanceRecord.objects.count(),
         "total_raw_punches": RawPunchLog.objects.count(),
-        "failed_imports": failed_imports,
+        "failed_imports": 0 if (on_vercel or is_postgres) else SyncLog.objects.filter(status=SyncLog.STATUS_FAILED).count(),
         "sync_interval_minutes": policy.sync_interval_minutes,
         "morning_sync_interval_minutes": policy.morning_sync_interval_minutes,
         "afternoon_sync_interval_minutes": policy.afternoon_sync_interval_minutes,
         "active_sync_interval_minutes": get_active_sync_interval_minutes(policy, timezone.localtime())[0],
         "active_sync_window": get_active_sync_interval_minutes(policy, timezone.localtime())[1],
-        "last_device_download": phys_device.last_log_download_at if phys_device else None,
+        "last_device_download": (
+            (health.last_successful_fetch_at if health else None)
+            or (phys_device.last_log_download_at if phys_device else None)
+        ),
         "device_name": phys_device.name if phys_device else "Principal Room",
         "device_ip": phys_device.ip_address if phys_device else "192.168.1.22",
         "device_fetch_interval_seconds": getattr(policy, "device_fetch_interval_seconds", 30),
         "supabase_sync_interval_seconds": getattr(policy, "supabase_sync_interval_seconds", 15),
-        "queue_pending": SyncQueueItem.objects.filter(status__in=[SyncQueueItem.STATUS_PENDING, SyncQueueItem.STATUS_FAILED]).count(),
-        "queue_failed": SyncQueueItem.objects.filter(status__in=[SyncQueueItem.STATUS_FAILED, SyncQueueItem.STATUS_DEAD_LETTER]).count(),
+        "queue_pending": 0 if (on_vercel or is_postgres) else SyncQueueItem.objects.filter(status__in=[SyncQueueItem.STATUS_PENDING, SyncQueueItem.STATUS_FAILED]).count(),
+        "queue_failed": 0 if (on_vercel or is_postgres) else SyncQueueItem.objects.filter(status__in=[SyncQueueItem.STATUS_FAILED, SyncQueueItem.STATUS_DEAD_LETTER]).count(),
     }
 
 
@@ -269,40 +298,58 @@ def me_view(request):
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def dashboard_view(request):
-    latest_record = AttendanceRecord.objects.order_by("-attendance_date").first()
-    latest_date = latest_record.attendance_date if latest_record else timezone.localdate()
+    latest_date = AttendanceRecord.objects.order_by("-attendance_date").values_list("attendance_date", flat=True).first()
     requested_date = _parse_date_param(request.query_params.get("date"))
-    target_date = requested_date or latest_date
+    target_date = requested_date or latest_date or timezone.localdate()
 
-    active_staff_count = Employee.objects.filter(is_active=True).count()
-    day_qs = AttendanceRecord.objects.filter(
-        attendance_date=target_date, employee__is_active=True
-    ).select_related("employee", "department")
+    # Single query per active department count + single query for day records (fast over WAN Postgres)
+    dept_emp_counts = dict(
+        Employee.objects.filter(is_active=True)
+        .values("department_id")
+        .annotate(total=Count("id"))
+        .values_list("department_id", "total")
+    )
+    active_staff_count = sum(dept_emp_counts.values())
 
-    present = day_qs.filter(status_code__in=["P", "WOP"]).count()
-    absent = day_qs.filter(status_code="A").count()
-    half_day = day_qs.filter(status_code__in=["½P", "½P(WO)"]).count()
-    late = day_qs.filter(is_late=True).count()
-    early = day_qs.filter(is_early_departure=True).count()
-    on_leave = day_qs.filter(Q(status_code="L") | Q(is_on_leave=True)).count()
-    weekly_off = day_qs.filter(status_code="WO").count()
-    holiday = day_qs.filter(Q(status_code="HO") | Q(is_holiday=True)).count()
-    auto_checkout = day_qs.filter(checkout_source=AttendanceRecord.CHECKOUT_AUTO).count()
-    missing_checkout = day_qs.filter(missed_out_punch=True, checkout_source=AttendanceRecord.CHECKOUT_NONE).count()
+    day_records = list(
+        AttendanceRecord.objects.filter(
+            attendance_date=target_date, employee__is_active=True
+        )
+        .select_related("employee", "department", "overridden_by")
+        .order_by("department__name", "employee__full_name")
+    )
+
+    present = sum(1 for r in day_records if r.status_code in ("P", "WOP"))
+    absent = sum(1 for r in day_records if r.status_code == "A")
+    half_day = sum(1 for r in day_records if r.status_code in ("½P", "½P(WO)"))
+    late = sum(1 for r in day_records if r.is_late)
+    early = sum(1 for r in day_records if r.is_early_departure)
+    on_leave = sum(1 for r in day_records if r.status_code == "L" or r.is_on_leave)
+    weekly_off = sum(1 for r in day_records if r.status_code == "WO")
+    holiday = sum(1 for r in day_records if r.status_code == "HO" or r.is_holiday)
+    auto_checkout = sum(1 for r in day_records if r.checkout_source == AttendanceRecord.CHECKOUT_AUTO)
+    missing_checkout = sum(
+        1
+        for r in day_records
+        if r.missed_out_punch and r.checkout_source == AttendanceRecord.CHECKOUT_NONE
+    )
 
     denominator = present + absent + half_day + on_leave
     attendance_pct = round(((present + 0.5 * half_day) / denominator) * 100, 1) if denominator > 0 else 0.0
 
-    # Department breakdown
+    by_dept: dict[int, list[AttendanceRecord]] = defaultdict(list)
+    for rec in day_records:
+        by_dept[rec.department_id].append(rec)
+
     dept_stats = []
     for dept in Department.objects.filter(is_active=True).order_by("name"):
-        d_qs = day_qs.filter(department=dept)
-        d_total = Employee.objects.filter(department=dept, is_active=True).count()
-        d_p = d_qs.filter(status_code__in=["P", "WOP"]).count()
-        d_a = d_qs.filter(status_code="A").count()
-        d_hp = d_qs.filter(status_code__in=["½P", "½P(WO)"]).count()
-        d_late = d_qs.filter(is_late=True).count()
-        d_wo = d_qs.filter(status_code="WO").count()
+        d_recs = by_dept.get(dept.id, [])
+        d_total = dept_emp_counts.get(dept.id, 0)
+        d_p = sum(1 for r in d_recs if r.status_code in ("P", "WOP"))
+        d_a = sum(1 for r in d_recs if r.status_code == "A")
+        d_hp = sum(1 for r in d_recs if r.status_code in ("½P", "½P(WO)"))
+        d_late = sum(1 for r in d_recs if r.is_late)
+        d_wo = sum(1 for r in d_recs if r.status_code == "WO")
         d_den = d_p + d_a + d_hp
         d_pct = round(((d_p + 0.5 * d_hp) / d_den) * 100, 1) if d_den > 0 else 0.0
         dept_stats.append(
@@ -355,14 +402,12 @@ def dashboard_view(request):
         many=True,
     ).data
 
-    today_records = AttendanceRecordSerializer(
-        day_qs.order_by("department__name", "employee__full_name"), many=True
-    ).data
+    today_records = AttendanceRecordSerializer(day_records, many=True).data
 
     return Response(
         {
             "selected_date": target_date.isoformat(),
-            "latest_available_date": latest_date.isoformat() if latest_record else None,
+            "latest_available_date": latest_date.isoformat() if latest_date else None,
             "cards": {
                 "total_employees": active_staff_count,
                 "present": present,

@@ -35,7 +35,10 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  const lastRefreshTsRef = React.useRef(0);
+
   const triggerManualRefresh = useCallback(() => {
+    lastRefreshTsRef.current = Date.now();
     loadSyncStatus();
     setRefreshKey((k) => k + 1);
   }, [loadSyncStatus]);
@@ -49,7 +52,11 @@ export default function App() {
     };
     const onOffline = () => setIsOnline(false);
     const onVisible = () => {
-      if (document.visibilityState === "visible" && getStoredToken()) {
+      if (
+        document.visibilityState === "visible" &&
+        getStoredToken() &&
+        Date.now() - lastRefreshTsRef.current > 10000
+      ) {
         triggerManualRefresh();
       }
     };

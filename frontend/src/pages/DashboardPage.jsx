@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ResponsiveContainer,
   BarChart,
@@ -18,7 +18,7 @@ import {
   CalendarOff,
   Search,
 } from "lucide-react";
-import { apiRequest, formatClockTime, formatMinutes } from "../api/client";
+import { apiRequest, formatClockTime, formatMinutes, loadOfflineCache, saveOfflineCache } from "../api/client";
 import StatusBadge from "../components/StatusBadge";
 
 function StatCard({ title, value, subtitle, accent, icon: Icon }) {
@@ -50,21 +50,32 @@ function StatCard({ title, value, subtitle, accent, icon: Icon }) {
 }
 
 export default function DashboardPage({ selectedDate, onDateChange, refreshKey }) {
-  const [data, setData] = useState(null);
+  const cacheKey = `dash_${selectedDate || "latest"}`;
+  const [data, setData] = useState(() => loadOfflineCache(cacheKey)?.data || null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
+  const skipNextDateEffectRef = useRef(false);
 
   useEffect(() => {
+    if (skipNextDateEffectRef.current) {
+      skipNextDateEffectRef.current = false;
+      return;
+    }
     let active = true;
     setLoading(true);
     setError("");
     const query = selectedDate ? `?date=${selectedDate}` : "";
-    apiRequest(`/dashboard/${query}`)
+    apiRequest(`/dashboard/${query}`, { timeoutMs: 25000 })
       .then((res) => {
         if (!active) return;
         setData(res);
+        saveOfflineCache("dash_latest", res);
+        if (res.selected_date) {
+          saveOfflineCache(`dash_${res.selected_date}`, res);
+        }
         if (!selectedDate && res.selected_date) {
+          skipNextDateEffectRef.current = true;
           onDateChange(res.selected_date);
         }
       })
