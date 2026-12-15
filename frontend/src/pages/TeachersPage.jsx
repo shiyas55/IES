@@ -96,33 +96,7 @@ export default function TeachersPage() {
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        {/* Mobile Single-Viewport Teacher List */}
-        <div className="md:hidden divide-y divide-slate-100">
-          {loading && employees.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-400">Loading staff directory...</div>
-          ) : employees.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-400">No matching staff found.</div>
-          ) : (
-            employees.map((emp) => (
-              <div key={emp.id} className="p-3.5 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-slate-900 truncate">{emp.full_name}</div>
-                  <div className="text-[11px] text-slate-500 time-text">
-                    Code #{emp.employee_code} · Device {emp.device_code || "-"} · {emp.department_name}
-                  </div>
-                </div>
-                <button
-                  onClick={() => openHistory(emp)}
-                  className="shrink-0 px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold"
-                >
-                  View
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-
-        <div className="hidden md:block overflow-x-auto">
+        <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
               <tr>
