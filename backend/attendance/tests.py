@@ -640,3 +640,22 @@ class DeterministicRulesAndSyncRegressionTests(TestCase):
         self.assertIn("metrics", mon_resp.json())
         self.assertIn("local_db_connected", mon_resp.json()["metrics"])
         self.assertEqual(client.get("/api/import/template/?type=EMPLOYEES").status_code, 200)
+
+        # Export API endpoints (PDF, XLSX, CSV, Monthly Register)
+        pdf_resp = client.get("/api/reports/export/?format=pdf&report_type=daily")
+        self.assertEqual(pdf_resp.status_code, 200)
+        self.assertTrue(pdf_resp.content.startswith(b"%PDF"))
+        xlsx_resp = client.get("/api/reports/export/?format=xlsx&report_type=daily")
+        self.assertEqual(xlsx_resp.status_code, 200)
+        self.assertTrue(xlsx_resp.content.startswith(b"PK"))
+        reg_resp = client.get("/api/reports/export/?format=xlsx&report_type=monthly_register&month=2026-12")
+        self.assertEqual(reg_resp.status_code, 200)
+        self.assertTrue(reg_resp.content.startswith(b"PK"))
+
+        # Token persists across single-device logout so other devices stay logged in
+        from rest_framework.authtoken.models import Token
+        tok, _ = Token.objects.get_or_create(user=admin)
+        self.assertEqual(client.post("/api/auth/logout/").status_code, 200)
+        self.assertTrue(Token.objects.filter(key=tok.key).exists())
+        self.assertEqual(client.post("/api/auth/logout/", {"all_devices": True}).status_code, 200)
+        self.assertFalse(Token.objects.filter(key=tok.key).exists())

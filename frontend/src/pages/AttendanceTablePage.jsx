@@ -218,7 +218,61 @@ export default function AttendanceTablePage({
       )}
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile Single-Viewport Card List */}
+        <div className="md:hidden divide-y divide-slate-100">
+          {loading && records.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">Loading records...</div>
+          ) : records.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">
+              No matching records for the selected filters.
+            </div>
+          ) : (
+            records.map((rec) => (
+              <div key={rec.id} className="p-3.5 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-slate-900 truncate">{rec.employee_name}</div>
+                    <div className="text-[11px] text-slate-500 time-text">
+                      Code #{rec.employee_code} · {rec.department_name} · {rec.attendance_date}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <StatusBadge code={rec.status_code} isLate={rec.is_late} />
+                    {userRole === "ADMIN" && (
+                      <button
+                        onClick={() => {
+                          setOverrideTarget(rec);
+                          setOverrideStatus(rec.status_code);
+                          setOverrideReason(rec.override_reason || "");
+                        }}
+                        className="p-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700"
+                        aria-label="Options"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700 time-text">
+                  <span>In: <b>{formatClockTime(rec.actual_in)}</b></span>
+                  <span>
+                    Out:{" "}
+                    {rec.checkout_source === "AUTO" ? (
+                      <b className="text-blue-700">{formatClockTime(rec.actual_out)} · AUTO</b>
+                    ) : rec.is_system_entry_out || rec.missed_out_punch ? (
+                      <b className="text-amber-700">Missed OUT</b>
+                    ) : (
+                      <b>{formatClockTime(rec.actual_out)}</b>
+                    )}
+                  </span>
+                  <span className="text-slate-500">{formatMinutes(rec.work_duration_minutes)}</span>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50 text-slate-600 text-xs uppercase tracking-wider border-b border-slate-200">
               <tr>

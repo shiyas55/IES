@@ -1,4 +1,4 @@
-const CACHE_NAME = "ies-attendance-v3";
+const CACHE_NAME = "ies-attendance-v4";
 
 self.addEventListener("install", () => {
   self.skipWaiting();

@@ -1,11 +1,17 @@
 import React, { useEffect, useState } from "react";
 import { Search, UserCheck, X } from "lucide-react";
-import { apiRequest, formatClockTime, formatMinutes } from "../api/client";
+import {
+  apiRequest,
+  formatClockTime,
+  formatMinutes,
+  loadOfflineCache,
+  saveOfflineCache,
+} from "../api/client";
 import StatusBadge from "../components/StatusBadge";
 
 export default function TeachersPage() {
-  const [employees, setEmployees] = useState([]);
-  const [departments, setDepartments] = useState([]);
+  const [employees, setEmployees] = useState(() => loadOfflineCache("employees_all")?.data || []);
+  const [departments, setDepartments] = useState(() => loadOfflineCache("departments_all")?.data || []);
   const [departmentFilter, setDepartmentFilter] = useState("");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
@@ -14,7 +20,13 @@ export default function TeachersPage() {
   const [historyLoading, setHistoryLoading] = useState(false);
 
   useEffect(() => {
-    apiRequest("/departments/").then((d) => setDepartments(d.results || d)).catch(() => {});
+    apiRequest("/departments/")
+      .then((d) => {
+        const list = d.results || d;
+        setDepartments(list);
+        saveOfflineCache("departments_all", list);
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -25,7 +37,12 @@ export default function TeachersPage() {
     if (search.trim()) params.set("search", search.trim());
     apiRequest(`/employees/?${params.toString()}`)
       .then((res) => {
-        if (active) setEmployees(res.results || res);
+        if (!active) return;
+        const list = res.results || res;
+        setEmployees(list);
+        if (!departmentFilter && !search.trim()) {
+          saveOfflineCache("employees_all", list);
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -79,7 +96,33 @@ export default function TeachersPage() {
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile Single-Viewport Teacher List */}
+        <div className="md:hidden divide-y divide-slate-100">
+          {loading && employees.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">Loading staff directory...</div>
+          ) : employees.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">No matching staff found.</div>
+          ) : (
+            employees.map((emp) => (
+              <div key={emp.id} className="p-3.5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-slate-900 truncate">{emp.full_name}</div>
+                  <div className="text-[11px] text-slate-500 time-text">
+                    Code #{emp.employee_code} · Device {emp.device_code || "-"} · {emp.department_name}
+                  </div>
+                </div>
+                <button
+                  onClick={() => openHistory(emp)}
+                  className="shrink-0 px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold"
+                >
+                  View
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
               <tr>
@@ -188,7 +231,8 @@ export default function TeachersPage() {
                     </div>
                   </div>
 
-                  <table className="w-full text-left text-xs border border-slate-200 rounded-lg overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs border border-slate-200 rounded-lg overflow-hidden">
                     <thead className="bg-slate-50 border-b border-slate-200">
                       <tr>
                         <th className="px-3 py-2">Date</th>
@@ -221,7 +265,8 @@ export default function TeachersPage() {
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                    </table>
+                  </div>
                 </>
               ) : null}
             </div>

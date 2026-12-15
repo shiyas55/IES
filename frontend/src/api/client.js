@@ -1,16 +1,66 @@
 const API_ROOT = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 const API_BASE = `${API_ROOT}/api`;
 const DEFAULT_TIMEOUT_MS = 25000;
+const TOKEN_COOKIE = "ies_auth_token";
+const USER_KEY = "ies_auth_user";
+
+function readCookie(name) {
+  try {
+    const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
+    return match ? decodeURIComponent(match[1]) : "";
+  } catch {
+    return "";
+  }
+}
 
 export function getStoredToken() {
-  return localStorage.getItem("ies_auth_token") || "";
+  try {
+    const ls = localStorage.getItem("ies_auth_token") || "";
+    if (ls) return ls;
+    const ck = readCookie(TOKEN_COOKIE);
+    if (ck) {
+      localStorage.setItem("ies_auth_token", ck);
+      return ck;
+    }
+    return "";
+  } catch {
+    return readCookie(TOKEN_COOKIE);
+  }
 }
 
 export function setStoredToken(token) {
-  if (token) {
-    localStorage.setItem("ies_auth_token", token);
-  } else {
-    localStorage.removeItem("ies_auth_token");
+  try {
+    if (token) {
+      localStorage.setItem("ies_auth_token", token);
+      document.cookie = `${TOKEN_COOKIE}=${encodeURIComponent(token)}; path=/; max-age=31536000; SameSite=Lax`;
+    } else {
+      localStorage.removeItem("ies_auth_token");
+      localStorage.removeItem(USER_KEY);
+      document.cookie = `${TOKEN_COOKIE}=; path=/; max-age=0; SameSite=Lax`;
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function getStoredUser() {
+  try {
+    const raw = localStorage.getItem(USER_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredUser(user) {
+  try {
+    if (user) {
+      localStorage.setItem(USER_KEY, JSON.stringify(user));
+    } else {
+      localStorage.removeItem(USER_KEY);
+    }
+  } catch {
+    // ignore
   }
 }
 
@@ -98,12 +148,17 @@ export async function downloadAuthorizedFile(path, fallbackFilename = "download.
   const filename = match ? match[1] : fallbackFilename;
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
+  a.style.display = "none";
   a.href = url;
   a.download = filename;
+  a.rel = "noopener";
   document.body.appendChild(a);
   a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  // Delay cleanup so mobile Chrome, Android PWA, and Safari finish reading the blob
+  setTimeout(() => {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, 60000);
   return { blob, filename };
 }
 
@@ -120,7 +175,7 @@ export async function downloadReportFile(params, shareOnMobile = false) {
         await navigator.share({ files: [file], title: filename });
       }
     } catch {
-      // fallback already downloaded
+      // fallback already downloaded cleanly
     }
   }
 }

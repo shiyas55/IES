@@ -145,8 +145,8 @@ export default function Layout({
 
       {/* Main Content Area with Fixed Single-Line Top Navbar */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-4 lg:px-6 flex items-center justify-between gap-3 z-20">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 z-20">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               className="lg:hidden p-1.5 rounded-md border border-slate-200 text-slate-700 shrink-0"
               onClick={() => setSidebarOpen(true)}
@@ -154,28 +154,29 @@ export default function Layout({
             >
               <Menu className="w-5 h-5" />
             </button>
-            <h2 className="text-base font-semibold text-slate-900 truncate">
+            <h2 className="text-sm sm:text-base font-semibold text-slate-900 truncate">
               {activeNav?.label || "Dashboard"}
             </h2>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             {!isOnline && (
-              <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-800 border border-red-200 whitespace-nowrap">
-                Offline Cache
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-red-100 text-red-800 border border-red-200 whitespace-nowrap">
+                Offline
               </span>
             )}
             <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-semibold border whitespace-nowrap ${
                 isConnected
                   ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                   : "bg-amber-50 text-amber-800 border-amber-200"
               }`}
             >
-              {isConnected ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-              <span>{isConnected ? "Connected" : "Disconnected"}</span>
-              <span className="hidden sm:inline text-slate-400">·</span>
-              <span className="hidden sm:inline">{modeLabel}</span>
+              {isConnected ? <Wifi className="w-3 h-3 sm:w-3.5 sm:h-3.5" /> : <WifiOff className="w-3 h-3 sm:w-3.5 sm:h-3.5" />}
+              <span className="sm:hidden">{isConnected ? "Live" : "Off"}</span>
+              <span className="hidden sm:inline">{isConnected ? "Connected" : "Disconnected"}</span>
+              <span className="hidden md:inline text-slate-400">·</span>
+              <span className="hidden md:inline">{modeLabel}</span>
             </span>
 
             {lastUpdatedAt && (
@@ -193,7 +194,7 @@ export default function Layout({
               <button
                 onClick={onRefreshData}
                 title="Refresh view"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold whitespace-nowrap"
+                className="inline-flex items-center gap-1 p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold whitespace-nowrap"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span className="hidden md:inline">Refresh</span>
@@ -204,10 +205,11 @@ export default function Layout({
               <button
                 onClick={onSyncNow}
                 disabled={syncing}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-semibold shadow-sm transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-[11px] sm:text-xs font-semibold shadow-sm transition-colors whitespace-nowrap"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
-                <span>{syncing ? "Syncing..." : "Sync Now"}</span>
+                <span className="sm:hidden">{syncing ? "..." : "Sync"}</span>
+                <span className="hidden sm:inline">{syncing ? "Syncing..." : "Sync Now"}</span>
               </button>
             )}
           </div>

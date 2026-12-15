@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time as _time
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -143,8 +144,20 @@ def _parse_date_param(raw: str | None, fallback: date | None = None) -> date | N
         return fallback
 
 
-def _build_sync_status_payload() -> dict:
+_SYNC_STATUS_CACHE: dict[str, object] = {"ts": 0.0, "payload": None}
+_COUNTS_CACHE: dict[str, object] = {"ts": 0.0, "records": 0, "punches": 0}
+
+
+def _build_sync_status_payload(force_refresh: bool = False) -> dict:
     from django.db import connections
+
+    now_epoch = _time.monotonic()
+    if (
+        not force_refresh
+        and _SYNC_STATUS_CACHE["payload"] is not None
+        and (now_epoch - float(_SYNC_STATUS_CACHE["ts"])) < 12.0
+    ):
+        return dict(_SYNC_STATUS_CACHE["payload"])
 
     policy = AttendancePolicy.get_solo()
     on_vercel = bool(os.getenv("VERCEL"))
@@ -157,6 +170,14 @@ def _build_sync_status_payload() -> dict:
     hb = ServiceHeartbeat.objects.filter(service_name="sync_worker").first()
     phys_device = Device.objects.filter(is_virtual=False).order_by("-is_real_time", "id").first()
     health = DeviceHealth.objects.filter(device=phys_device).first() if phys_device else DeviceHealth.objects.first()
+
+    # Cache expensive table COUNT(*) queries for 60s on Postgres WAN
+    if force_refresh or (now_epoch - float(_COUNTS_CACHE["ts"])) >= 60.0 or not (on_vercel or is_postgres):
+        _COUNTS_CACHE["records"] = AttendanceRecord.objects.count()
+        _COUNTS_CACHE["punches"] = RawPunchLog.objects.count()
+        _COUNTS_CACHE["ts"] = now_epoch
+    total_records_cached = int(_COUNTS_CACHE["records"])
+    total_punches_cached = int(_COUNTS_CACHE["punches"])
 
     local_mdb = bool(probe["reachable"])
     hb_recent = bool(
@@ -197,7 +218,7 @@ def _build_sync_status_payload() -> dict:
         last_status = last_any.status if last_any else (hb.status if hb else None)
         last_error = last_any.error_message if last_any and last_any.status == SyncLog.STATUS_FAILED else ""
 
-    return {
+    payload = {
         "mode": mode,
         "connected": connected,
         "worker_online": hb_recent,
@@ -208,8 +229,8 @@ def _build_sync_status_payload() -> dict:
         "last_successful_sync": last_success_ts,
         "last_sync_status": last_status,
         "last_sync_error": last_error,
-        "total_records_imported": AttendanceRecord.objects.count(),
-        "total_raw_punches": RawPunchLog.objects.count(),
+        "total_records_imported": total_records_cached,
+        "total_raw_punches": total_punches_cached,
         "failed_imports": 0 if (on_vercel or is_postgres) else SyncLog.objects.filter(status=SyncLog.STATUS_FAILED).count(),
         "sync_interval_minutes": policy.sync_interval_minutes,
         "morning_sync_interval_minutes": policy.morning_sync_interval_minutes,
@@ -227,6 +248,9 @@ def _build_sync_status_payload() -> dict:
         "queue_pending": 0 if (on_vercel or is_postgres) else SyncQueueItem.objects.filter(status__in=[SyncQueueItem.STATUS_PENDING, SyncQueueItem.STATUS_FAILED]).count(),
         "queue_failed": 0 if (on_vercel or is_postgres) else SyncQueueItem.objects.filter(status__in=[SyncQueueItem.STATUS_FAILED, SyncQueueItem.STATUS_DEAD_LETTER]).count(),
     }
+    _SYNC_STATUS_CACHE["payload"] = payload
+    _SYNC_STATUS_CACHE["ts"] = now_epoch
+    return dict(payload)
 
 
 @api_view(["POST"])
@@ -278,7 +302,9 @@ def login_view(request):
 @permission_classes([IsAuthenticated])
 def logout_view(request):
     _record_audit(request, "LOGOUT", "User", str(request.user.id), f"User '{request.user.username}' logged out.")
-    Token.objects.filter(user=request.user).delete()
+    # Keep token alive for other devices unless explicitly signing out everywhere
+    if str(request.data.get("all_devices", "")).lower() in ("1", "true", "yes"):
+        Token.objects.filter(user=request.user).delete()
     return Response({"detail": "Logged out successfully."})
 
 
@@ -782,6 +808,8 @@ def export_report_view(request):
             content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
         resp["Content-Disposition"] = f'attachment; filename="ies_monthly_register_{year:04d}_{month:02d}.xlsx"'
+        resp["Access-Control-Expose-Headers"] = "Content-Disposition"
+        resp["Cache-Control"] = "no-store"
         return resp
 
     qs = _filter_attendance_queryset(request)
@@ -820,11 +848,15 @@ def export_report_view(request):
         data = export_attendance_csv(records)
         resp = HttpResponse(data, content_type="text/csv; charset=utf-8")
         resp["Content-Disposition"] = f'attachment; filename="ies_{report_type}_attendance.csv"'
+        resp["Access-Control-Expose-Headers"] = "Content-Disposition"
+        resp["Cache-Control"] = "no-store"
         return resp
     if fmt == "pdf":
         data = export_attendance_pdf(records, title=title, subtitle=d_label)
         resp = HttpResponse(data, content_type="application/pdf")
         resp["Content-Disposition"] = f'attachment; filename="ies_{report_type}_attendance.pdf"'
+        resp["Access-Control-Expose-Headers"] = "Content-Disposition"
+        resp["Cache-Control"] = "no-store"
         return resp
 
     data = export_attendance_excel(
@@ -840,6 +872,8 @@ def export_report_view(request):
         content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
     resp["Content-Disposition"] = f'attachment; filename="ies_{report_type}_attendance.xlsx"'
+    resp["Access-Control-Expose-Headers"] = "Content-Disposition"
+    resp["Cache-Control"] = "no-store"
     return resp
 
 

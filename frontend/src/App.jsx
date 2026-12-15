@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { apiRequest, getStoredToken, setStoredToken } from "./api/client";
+import { apiRequest, getStoredToken, getStoredUser, setStoredToken, setStoredUser } from "./api/client";
 import { subscribeAttendanceRealtime } from "./lib/supabaseClient";
 import Layout from "./components/Layout";
 import LoginPage from "./pages/LoginPage";
@@ -15,8 +15,8 @@ import SyncMonitorPage from "./pages/SyncMonitorPage";
 import SettingsPage from "./pages/SettingsPage";
 
 export default function App() {
-  const [user, setUser] = useState(null);
-  const [authChecking, setAuthChecking] = useState(true);
+  const [user, setUser] = useState(() => (getStoredToken() ? getStoredUser() : null));
+  const [authChecking, setAuthChecking] = useState(() => Boolean(getStoredToken() && !getStoredUser()));
   const [activePage, setActivePage] = useState("dashboard");
   const [selectedDate, setSelectedDate] = useState("");
   const [deptFilter, setDeptFilter] = useState("");
@@ -98,15 +98,16 @@ export default function App() {
     apiRequest("/auth/me/")
       .then((u) => {
         setUser(u);
-        loadSyncStatus();
+        setStoredUser(u);
       })
       .catch(() => {
-        setStoredToken("");
+        // Keep persistent token across offline/timeout; 401 handler inside apiRequest clears invalid tokens
       })
       .finally(() => setAuthChecking(false));
 
     const handleUnauth = () => {
       setUser(null);
+      setStoredUser(null);
     };
     window.addEventListener("ies:unauthorized", handleUnauth);
     return () => window.removeEventListener("ies:unauthorized", handleUnauth);
@@ -114,7 +115,7 @@ export default function App() {
 
   const handleLoginSuccess = (u) => {
     setUser(u);
-    loadSyncStatus();
+    setStoredUser(u);
   };
 
   const handleLogout = async () => {
@@ -124,6 +125,7 @@ export default function App() {
       // ignore
     }
     setStoredToken("");
+    setStoredUser(null);
     setUser(null);
   };
 
@@ -167,6 +169,12 @@ export default function App() {
             selectedDate={selectedDate}
             onDateChange={setSelectedDate}
             refreshKey={refreshKey}
+            onSyncStatus={(st) => {
+              if (st) {
+                setSyncStatus(st);
+                setLastUpdatedAt(new Date().toISOString());
+              }
+            }}
           />
         );
       case "teachers":

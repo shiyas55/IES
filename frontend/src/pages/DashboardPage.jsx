@@ -49,7 +49,7 @@ function StatCard({ title, value, subtitle, accent, icon: Icon }) {
   );
 }
 
-export default function DashboardPage({ selectedDate, onDateChange, refreshKey }) {
+export default function DashboardPage({ selectedDate, onDateChange, refreshKey, onSyncStatus }) {
   const cacheKey = `dash_${selectedDate || "latest"}`;
   const [data, setData] = useState(() => loadOfflineCache(cacheKey)?.data || null);
   const [loading, setLoading] = useState(true);
@@ -70,6 +70,9 @@ export default function DashboardPage({ selectedDate, onDateChange, refreshKey }
       .then((res) => {
         if (!active) return;
         setData(res);
+        if (onSyncStatus && res.sync_status) {
+          onSyncStatus(res.sync_status);
+        }
         saveOfflineCache("dash_latest", res);
         if (res.selected_date) {
           saveOfflineCache(`dash_${res.selected_date}`, res);
@@ -230,7 +233,41 @@ export default function DashboardPage({ selectedDate, onDateChange, refreshKey }
               />
             </div>
           </div>
-          <div className="overflow-x-auto max-h-[420px]">
+          {/* Mobile Single-Viewport Cards */}
+          <div className="md:hidden divide-y divide-slate-100 max-h-[420px] overflow-y-auto">
+            {filteredRecords.map((rec) => (
+              <div key={rec.id} className="p-3.5 space-y-1.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-slate-900 truncate">{rec.employee_name}</div>
+                    <div className="text-[11px] text-slate-500">#{rec.employee_code} · {rec.department_name}</div>
+                  </div>
+                  <StatusBadge code={rec.status_code} isLate={rec.is_late} />
+                </div>
+                <div className="flex items-center justify-between text-xs text-slate-700 time-text pt-0.5">
+                  <span>In: <b>{formatClockTime(rec.actual_in)}</b></span>
+                  <span>
+                    Out:{" "}
+                    {rec.checkout_source === "AUTO" ? (
+                      <b className="text-blue-700">{formatClockTime(rec.actual_out)} · AUTO</b>
+                    ) : rec.is_system_entry_out || rec.missed_out_punch ? (
+                      <b className="text-amber-700">Missed OUT</b>
+                    ) : (
+                      <b>{formatClockTime(rec.actual_out)}</b>
+                    )}
+                  </span>
+                  <span className="text-slate-500">{formatMinutes(rec.work_duration_minutes)}</span>
+                </div>
+              </div>
+            ))}
+            {filteredRecords.length === 0 && (
+              <div className="p-6 text-center text-xs text-slate-400">
+                No attendance records found for {data.selected_date}.
+              </div>
+            )}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto max-h-[420px]">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-600 sticky top-0 border-b border-slate-200">
                 <tr>
