@@ -1,0 +1,240 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { apiRequest, getStoredToken, setStoredToken } from "./api/client";
+import { subscribeAttendanceRealtime } from "./lib/supabaseClient";
+import Layout from "./components/Layout";
+import LoginPage from "./pages/LoginPage";
+import DashboardPage from "./pages/DashboardPage";
+import TeachersPage from "./pages/TeachersPage";
+import DepartmentsPage from "./pages/DepartmentsPage";
+import AttendanceTablePage from "./pages/AttendanceTablePage";
+import MonthlyAttendancePage from "./pages/MonthlyAttendancePage";
+import ReportsPage from "./pages/ReportsPage";
+import WhatsAppPage from "./pages/WhatsAppPage";
+import DevicesPage from "./pages/DevicesPage";
+import SyncMonitorPage from "./pages/SyncMonitorPage";
+import SettingsPage from "./pages/SettingsPage";
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [activePage, setActivePage] = useState("dashboard");
+  const [selectedDate, setSelectedDate] = useState("");
+  const [deptFilter, setDeptFilter] = useState("");
+  const [syncStatus, setSyncStatus] = useState(null);
+  const [syncing, setSyncing] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [isOnline, setIsOnline] = useState(typeof navigator !== "undefined" ? navigator.onLine : true);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState(null);
+
+  const loadSyncStatus = useCallback(() => {
+    apiRequest("/sync/status/")
+      .then((res) => {
+        setSyncStatus(res.status);
+        setLastUpdatedAt(new Date().toISOString());
+      })
+      .catch(() => {});
+  }, []);
+
+  const triggerManualRefresh = useCallback(() => {
+    loadSyncStatus();
+    setRefreshKey((k) => k + 1);
+  }, [loadSyncStatus]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      if (getStoredToken()) {
+        triggerManualRefresh();
+      }
+    };
+    const onOffline = () => setIsOnline(false);
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && getStoredToken()) {
+        triggerManualRefresh();
+      }
+    };
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("focus", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [triggerManualRefresh]);
+
+  useEffect(() => {
+    if (!user) return undefined;
+    const unsubscribe = subscribeAttendanceRealtime(() => {
+      triggerManualRefresh();
+    });
+    // Periodic reconciliation refetch every 45s while tab is visible
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible" && navigator.onLine) {
+        triggerManualRefresh();
+      }
+    }, 45000);
+    return () => {
+      unsubscribe();
+      clearInterval(timer);
+    };
+  }, [user, triggerManualRefresh]);
+
+  useEffect(() => {
+    const token = getStoredToken();
+    if (!token) {
+      setAuthChecking(false);
+      return;
+    }
+    apiRequest("/auth/me/")
+      .then((u) => {
+        setUser(u);
+        loadSyncStatus();
+      })
+      .catch(() => {
+        setStoredToken("");
+      })
+      .finally(() => setAuthChecking(false));
+
+    const handleUnauth = () => {
+      setUser(null);
+    };
+    window.addEventListener("ies:unauthorized", handleUnauth);
+    return () => window.removeEventListener("ies:unauthorized", handleUnauth);
+  }, []);
+
+  const handleLoginSuccess = (u) => {
+    setUser(u);
+    loadSyncStatus();
+  };
+
+  const handleLogout = async () => {
+    try {
+      await apiRequest("/auth/logout/", { method: "POST" });
+    } catch {
+      // ignore
+    }
+    setStoredToken("");
+    setUser(null);
+  };
+
+  const handleSyncNow = async () => {
+    setSyncing(true);
+    try {
+      await apiRequest("/sync/trigger/", {
+        method: "POST",
+        body: JSON.stringify({ full_history: false }),
+      });
+      loadSyncStatus();
+      const dash = await apiRequest("/dashboard/");
+      if (dash?.selected_date) {
+        setSelectedDate(dash.selected_date);
+      }
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-500">
+        Checking session...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <LoginPage onLoginSuccess={handleLoginSuccess} />;
+  }
+
+  const renderPage = () => {
+    switch (activePage) {
+      case "dashboard":
+        return (
+          <DashboardPage
+            selectedDate={selectedDate}
+            onDateChange={setSelectedDate}
+            refreshKey={refreshKey}
+          />
+        );
+      case "teachers":
+        return <TeachersPage />;
+      case "departments":
+        return (
+          <DepartmentsPage
+            onOpenDepartment={(deptId) => {
+              setDeptFilter(String(deptId));
+              setActivePage("daily");
+            }}
+          />
+        );
+      case "daily":
+      case "late":
+      case "absentees":
+      case "early":
+        return (
+          <AttendanceTablePage
+            mode={activePage}
+            selectedDate={selectedDate}
+            onDateChange={setSelectedDate}
+            initialDepartment={deptFilter}
+            userRole={user.role}
+            refreshKey={refreshKey}
+          />
+        );
+      case "monthly":
+        return <MonthlyAttendancePage />;
+      case "reports":
+        return <ReportsPage selectedDate={selectedDate} />;
+      case "whatsapp":
+        return <WhatsAppPage selectedDate={selectedDate} userRole={user.role} />;
+      case "devices":
+        return (
+          <DevicesPage
+            userRole={user.role}
+            onSyncCompleted={() => {
+              loadSyncStatus();
+              setRefreshKey((k) => k + 1);
+            }}
+          />
+        );
+      case "sync_monitor":
+        return (
+          <SyncMonitorPage
+            userRole={user.role}
+            refreshKey={refreshKey}
+            onSyncCompleted={triggerManualRefresh}
+          />
+        );
+      case "settings":
+        return <SettingsPage userRole={user.role} />;
+      default:
+        return null;
+    }
+  };
+
+  return (
+    <Layout
+      activePage={activePage}
+      onNavigate={(page) => {
+        if (page !== "daily") setDeptFilter("");
+        setActivePage(page);
+      }}
+      user={user}
+      syncStatus={syncStatus}
+      syncing={syncing}
+      isOnline={isOnline}
+      lastUpdatedAt={lastUpdatedAt}
+      onRefreshData={triggerManualRefresh}
+      onSyncNow={handleSyncNow}
+      onLogout={handleLogout}
+    >
+      {renderPage()}
+    </Layout>
+  );
+}

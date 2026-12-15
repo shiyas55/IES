@@ -1,0 +1,868 @@
+import React, { useEffect, useState } from "react";
+import { Calendar, Plus, RefreshCw, Shield, Trash2 } from "lucide-react";
+import { apiRequest } from "../api/client";
+
+export default function SettingsPage({ userRole }) {
+  const [policy, setPolicy] = useState(null);
+  const [holidays, setHolidays] = useState([]);
+  const [leaves, setLeaves] = useState([]);
+  const [employees, setEmployees] = useState([]);
+  const [departments, setDepartments] = useState([]);
+  const [ruleVersions, setRuleVersions] = useState([]);
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [users, setUsers] = useState([]);
+
+  const [holidayForm, setHolidayForm] = useState({ holiday_date: "", name: "", holiday_type: "Public Holiday" });
+  const [leaveForm, setLeaveForm] = useState({ employee: "", leave_date: "", leave_type: "CL", reason: "" });
+  const [userForm, setUserForm] = useState({ username: "", email: "", password: "", role: "PRINCIPAL" });
+  const [ruleForm, setRuleForm] = useState({
+    name: "",
+    department: "",
+    employee: "",
+    school_start_time: "08:30",
+    school_end_time: "14:00",
+    duplicate_protection_minutes: 30,
+    half_day_policy: "MIN_HOURS",
+    auto_checkout_time: "18:00",
+  });
+  const [recalcForm, setRecalcForm] = useState({
+    start_date: "",
+    end_date: "",
+    department_id: "",
+    employee_id: "",
+    rule_version_id: "",
+    include_overridden: false,
+    reason: "Administrator recalculation",
+  });
+  const [recalcPreview, setRecalcPreview] = useState(null);
+  const [recalcBusy, setRecalcBusy] = useState(false);
+  const [banner, setBanner] = useState("");
+
+  const loadAll = () => {
+    apiRequest("/policy/").then(setPolicy).catch(() => {});
+    apiRequest("/holidays/").then((d) => setHolidays(d.results || d)).catch(() => {});
+    apiRequest("/leaves/").then((d) => setLeaves(d.results || d)).catch(() => {});
+    apiRequest("/employees/").then((d) => setEmployees(d.results || d)).catch(() => {});
+    apiRequest("/departments/").then((d) => setDepartments(d.results || d)).catch(() => {});
+    apiRequest("/rule-versions/").then((d) => setRuleVersions(d.results || d)).catch(() => {});
+    if (userRole === "ADMIN") {
+      apiRequest("/audit-logs/").then(setAuditLogs).catch(() => {});
+      apiRequest("/users/").then(setUsers).catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    loadAll();
+  }, [userRole]);
+
+  const savePolicy = async (e, recalculate = false) => {
+    e.preventDefault();
+    setBanner("");
+    try {
+      const updated = await apiRequest("/policy/", {
+        method: "PATCH",
+        body: JSON.stringify({ ...policy, recalculate }),
+      });
+      setPolicy(updated);
+      setBanner(
+        recalculate
+          ? `Policy saved & recalculated ${updated.recalculated_count || 0} record(s).`
+          : "School policy saved."
+      );
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const addHoliday = async (e) => {
+    e.preventDefault();
+    try {
+      await apiRequest("/holidays/", { method: "POST", body: JSON.stringify(holidayForm) });
+      setHolidayForm({ holiday_date: "", name: "", holiday_type: "Public Holiday" });
+      loadAll();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const deleteHoliday = async (id) => {
+    await apiRequest(`/holidays/${id}/`, { method: "DELETE" });
+    loadAll();
+  };
+
+  const addLeave = async (e) => {
+    e.preventDefault();
+    try {
+      await apiRequest("/leaves/", { method: "POST", body: JSON.stringify(leaveForm) });
+      setLeaveForm({ employee: "", leave_date: "", leave_type: "CL", reason: "" });
+      loadAll();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const createUser = async (e) => {
+    e.preventDefault();
+    try {
+      await apiRequest("/users/", { method: "POST", body: JSON.stringify(userForm) });
+      setUserForm({ username: "", email: "", password: "", role: "PRINCIPAL" });
+      loadAll();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  if (!policy) {
+    return (
+      <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+        Loading settings...
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {banner && (
+        <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-xs font-semibold text-blue-800">
+          {banner}
+        </div>
+      )}
+
+      {/* 6-Section Configurable Policy */}
+      <form onSubmit={(e) => savePolicy(e, false)} className="space-y-4">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+          {/* 1. School Hours */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
+            <h4 className="text-sm font-bold text-slate-900">1. School Hours</h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-600 mb-1">School Name</label>
+                <input
+                  type="text"
+                  value={policy.school_name}
+                  onChange={(e) => setPolicy({ ...policy, school_name: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Starting Time</label>
+                <input
+                  type="time"
+                  value={policy.school_start_time}
+                  onChange={(e) => setPolicy({ ...policy, school_start_time: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Ending Time</label>
+                <input
+                  type="time"
+                  value={policy.school_end_time}
+                  onChange={(e) => setPolicy({ ...policy, school_end_time: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Afternoon Session Start</label>
+                <input
+                  type="time"
+                  value={policy.afternoon_session_start || "12:00"}
+                  onChange={(e) => setPolicy({ ...policy, afternoon_session_start: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Timezone</label>
+                <input
+                  type="text"
+                  value={policy.timezone_name || "Asia/Kolkata"}
+                  onChange={(e) => setPolicy({ ...policy, timezone_name: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-600 mb-1">Weekly Holidays (comma-separated)</label>
+                <input
+                  type="text"
+                  value={policy.weekly_off_days}
+                  onChange={(e) => setPolicy({ ...policy, weekly_off_days: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* 2. Punch Rules */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
+            <h4 className="text-sm font-bold text-slate-900">2. Punch Classification & Debounce</h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Duplicate Lock (0–120m)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={120}
+                  value={policy.duplicate_protection_minutes ?? 30}
+                  onChange={(e) =>
+                    setPolicy({
+                      ...policy,
+                      duplicate_protection_minutes: Number(e.target.value),
+                      min_punch_pair_minutes: Number(e.target.value),
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Earliest Normal Checkout</label>
+                <input
+                  type="time"
+                  value={policy.earliest_normal_checkout_time || "09:00"}
+                  onChange={(e) => setPolicy({ ...policy, earliest_normal_checkout_time: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Check-in Debounce (m)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={120}
+                  value={policy.checkin_debounce_minutes ?? 30}
+                  onChange={(e) => setPolicy({ ...policy, checkin_debounce_minutes: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Checkout Debounce (m)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={120}
+                  value={policy.checkout_debounce_minutes ?? 30}
+                  onChange={(e) => setPolicy({ ...policy, checkout_debounce_minutes: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-600 mb-1">Checkout Classification Policy</label>
+                <select
+                  value={policy.checkout_policy || "LATEST_PUNCH"}
+                  onChange={(e) => setPolicy({ ...policy, checkout_policy: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                >
+                  <option value="LATEST_PUNCH">First Valid Check-in & Latest Eligible Checkout</option>
+                  <option value="PREFER_SCHOOL_END">Prefer Punch Near School Ending Time</option>
+                  <option value="TIME_WINDOW">Strict Time Window (Flag Early Taps)</option>
+                  <option value="DEVICE_STATUS">Use Device IN/OUT Direction Priority</option>
+                  <option value="FIRST_VALID_CHECKOUT">First Eligible Punch After Minimum Time</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* 3. Attendance Rules */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
+            <h4 className="text-sm font-bold text-slate-900">3. Punctuality & Half-Day Rules</h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Late Grace (mins)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={120}
+                  value={policy.grace_late_minutes}
+                  onChange={(e) => setPolicy({ ...policy, grace_late_minutes: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Early Grace (mins)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={120}
+                  value={policy.grace_early_minutes}
+                  onChange={(e) => setPolicy({ ...policy, grace_early_minutes: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Half-Day Policy</label>
+                <select
+                  value={policy.half_day_policy || "MIN_HOURS"}
+                  onChange={(e) => setPolicy({ ...policy, half_day_policy: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                >
+                  <option value="MIN_HOURS">Minimum Working Hours</option>
+                  <option value="SESSION_BASED">Session-Based (Morning / Afternoon)</option>
+                  <option value="APPROVED_LEAVE_OR_MANUAL">Approved Leave or Manual Only</option>
+                  <option value="DISABLED">Disabled</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Half-Day Min Hours (mins)</label>
+                <input
+                  type="number"
+                  value={policy.half_day_threshold_minutes}
+                  onChange={(e) => setPolicy({ ...policy, half_day_threshold_minutes: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+            </div>
+            <label className="flex items-center gap-2 font-medium text-slate-700 pt-1">
+              <input
+                type="checkbox"
+                checked={policy.use_smartoffice_status_as_truth}
+                onChange={(e) => setPolicy({ ...policy, use_smartoffice_status_as_truth: e.target.checked })}
+              />
+              Preserve imported Smart Office status when raw punches are absent
+            </label>
+          </div>
+
+          {/* 4. Automatic Checkout */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
+            <h4 className="text-sm font-bold text-slate-900">4. Automatic Checkout</h4>
+            <label className="flex items-center gap-2 font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={Boolean(policy.auto_checkout_enabled)}
+                onChange={(e) => setPolicy({ ...policy, auto_checkout_enabled: e.target.checked })}
+              />
+              Enable automatic checkout for missed physical checkout (marks verified_checkout = False, zero OT)
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Preset Time</label>
+                <select
+                  value={["17:00", "18:00", "19:00"].includes(policy.auto_checkout_time) ? policy.auto_checkout_time : "CUSTOM"}
+                  onChange={(e) => {
+                    if (e.target.value !== "CUSTOM") {
+                      setPolicy({ ...policy, auto_checkout_time: e.target.value });
+                    }
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                >
+                  <option value="17:00">05:00 PM (17:00)</option>
+                  <option value="18:00">06:00 PM (Default)</option>
+                  <option value="19:00">07:00 PM (19:00)</option>
+                  <option value="CUSTOM">Custom Time</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Custom Checkout Time</label>
+                <input
+                  type="time"
+                  value={policy.auto_checkout_time || "18:00"}
+                  onChange={(e) => setPolicy({ ...policy, auto_checkout_time: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+            </div>
+            {userRole === "ADMIN" && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await apiRequest("/attendance/auto-checkout/", { method: "POST", body: JSON.stringify({}) });
+                  setBanner(`Automatic checkout processed (${res.applied || 0} record(s) updated).`);
+                }}
+                className="px-3 py-1.5 rounded-lg border border-blue-300 text-blue-700 hover:bg-blue-50 font-semibold"
+              >
+                Run Auto-Checkout Job Now
+              </button>
+            )}
+          </div>
+
+          {/* 5. Synchronization */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
+            <h4 className="text-sm font-bold text-slate-900">5. Device & Cloud Synchronization</h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Device Fetch Mode</label>
+                <select
+                  value={policy.device_fetch_mode || "POLLING"}
+                  onChange={(e) => setPolicy({ ...policy, device_fetch_mode: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                >
+                  <option value="POLLING">TCP Polling (Recommended)</option>
+                  <option value="REALTIME">Realtime Event Stream</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Fetch Interval</label>
+                <select
+                  value={policy.device_fetch_interval_seconds ?? 30}
+                  onChange={(e) => setPolicy({ ...policy, device_fetch_interval_seconds: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                >
+                  <option value={5}>5 seconds</option>
+                  <option value={10}>10 seconds</option>
+                  <option value={15}>15 seconds</option>
+                  <option value={30}>30 seconds</option>
+                  <option value={60}>60 seconds</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Supabase Sync Interval (s)</label>
+                <input
+                  type="number"
+                  min={5}
+                  max={300}
+                  value={policy.supabase_sync_interval_seconds ?? 15}
+                  onChange={(e) => setPolicy({ ...policy, supabase_sync_interval_seconds: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Batch Size / Max Retries</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    min={20}
+                    max={1000}
+                    value={policy.sync_batch_size ?? 200}
+                    onChange={(e) => setPolicy({ ...policy, sync_batch_size: Number(e.target.value) })}
+                    className="w-full px-2.5 py-2 rounded-lg border border-slate-300"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={policy.max_sync_retries ?? 5}
+                    onChange={(e) => setPolicy({ ...policy, max_sync_retries: Number(e.target.value) })}
+                    className="w-full px-2.5 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">eSSL IP : Port</label>
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={policy.essl_device_ip || "192.168.1.22"}
+                    onChange={(e) => setPolicy({ ...policy, essl_device_ip: e.target.value })}
+                    className="col-span-2 px-2.5 py-2 rounded-lg border border-slate-300"
+                  />
+                  <input
+                    type="number"
+                    value={policy.essl_device_port || 4370}
+                    onChange={(e) => setPolicy({ ...policy, essl_device_port: Number(e.target.value) })}
+                    className="px-2.5 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Expected Serial Number</label>
+                <input
+                  type="text"
+                  value={policy.essl_device_serial || "JNP2240200879"}
+                  onChange={(e) => setPolicy({ ...policy, essl_device_serial: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* 6. Reports Theme */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
+            <h4 className="text-sm font-bold text-slate-900">6. Excel & Print Settings</h4>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">Default Excel Color Theme</label>
+              <select
+                value={policy.report_color_mode || "STATUS_CELL"}
+                onChange={(e) => setPolicy({ ...policy, report_color_mode: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300"
+              >
+                <option value="STATUS_CELL">Status Cell Highlighting (Recommended)</option>
+                <option value="FULL_ROW">Full Row Status Highlighting</option>
+                <option value="MONOCHROME">Monochrome B&W Print Mode</option>
+              </select>
+            </div>
+            <p className="text-slate-500">
+              A4 print sizing, frozen column headers, real `[h]:mm` durations, signature blocks, and school logo are enabled automatically in exports. Config Version: <b>v{policy.config_version || 1}</b>
+            </p>
+          </div>
+        </div>
+
+        {userRole === "ADMIN" && (
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" className="px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm">
+              Save All Settings
+            </button>
+            <button
+              type="button"
+              onClick={(e) => savePolicy(e, true)}
+              className="px-4 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold"
+            >
+              Save & Recalculate Active Policies
+            </button>
+          </div>
+        )}
+      </form>
+
+      {/* Safe Historical Recalculation & Rule Versioning (Admin) */}
+      {userRole === "ADMIN" && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3 text-xs">
+            <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <RefreshCw className="w-4 h-4 text-blue-600" /> Safe Historical Recalculation
+            </h4>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="date"
+                value={recalcForm.start_date}
+                onChange={(e) => setRecalcForm({ ...recalcForm, start_date: e.target.value })}
+                className="px-2.5 py-1.5 rounded border border-slate-300"
+              />
+              <input
+                type="date"
+                value={recalcForm.end_date}
+                onChange={(e) => setRecalcForm({ ...recalcForm, end_date: e.target.value })}
+                className="px-2.5 py-1.5 rounded border border-slate-300"
+              />
+              <select
+                value={recalcForm.department_id}
+                onChange={(e) => setRecalcForm({ ...recalcForm, department_id: e.target.value })}
+                className="px-2.5 py-1.5 rounded border border-slate-300"
+              >
+                <option value="">All Departments</option>
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </select>
+              <select
+                value={recalcForm.employee_id}
+                onChange={(e) => setRecalcForm({ ...recalcForm, employee_id: e.target.value })}
+                className="px-2.5 py-1.5 rounded border border-slate-300"
+              >
+                <option value="">All Employees</option>
+                {employees.map((emp) => (
+                  <option key={emp.id} value={emp.id}>{emp.employee_code} - {emp.full_name}</option>
+                ))}
+              </select>
+            </div>
+            <label className="flex items-center gap-2 text-slate-700">
+              <input
+                type="checkbox"
+                checked={recalcForm.include_overridden}
+                onChange={(e) => setRecalcForm({ ...recalcForm, include_overridden: e.target.checked })}
+              />
+              Include manually approved overrides
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={recalcBusy}
+                onClick={async () => {
+                  setRecalcBusy(true);
+                  try {
+                    const prev = await apiRequest("/attendance/recalculate/preview/", {
+                      method: "POST",
+                      body: JSON.stringify(recalcForm),
+                    });
+                    setRecalcPreview(prev);
+                  } finally {
+                    setRecalcBusy(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg border border-blue-300 text-blue-700 hover:bg-blue-50 font-semibold"
+              >
+                Preview Changes
+              </button>
+              <button
+                type="button"
+                disabled={recalcBusy}
+                onClick={async () => {
+                  setRecalcBusy(true);
+                  try {
+                    const res = await apiRequest("/attendance/recalculate/apply/", {
+                      method: "POST",
+                      body: JSON.stringify(recalcForm),
+                    });
+                    setRecalcPreview(null);
+                    setBanner(`Applied historical recalculation: ${res.updated_count} of ${res.total_scanned} record(s) updated.`);
+                  } finally {
+                    setRecalcBusy(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 font-semibold"
+              >
+                Apply Recalculation
+              </button>
+            </div>
+            {recalcPreview && (
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2 max-h-44 overflow-y-auto">
+                <div className="font-semibold text-slate-800">
+                  Preview: {recalcPreview.changed_count} change(s) out of {recalcPreview.total_scanned} scanned
+                </div>
+                {(recalcPreview.samples || []).map((s) => (
+                  <div key={s.id} className="text-[11px] font-mono text-slate-600">
+                    {s.attendance_date} {s.employee_name}: {s.before.status_code} ({s.before.actual_in}-{s.before.actual_out}) → {s.after.status_code} ({s.after.actual_in}-{s.after.actual_out})
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3 text-xs">
+            <h4 className="text-sm font-bold text-slate-900">Department / Teacher Rule Versions</h4>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                placeholder="Rule name (e.g. Non-Teaching Shift)"
+                value={ruleForm.name}
+                onChange={(e) => setRuleForm({ ...ruleForm, name: e.target.value })}
+                className="col-span-2 px-2.5 py-1.5 rounded border border-slate-300"
+              />
+              <select
+                value={ruleForm.department}
+                onChange={(e) => setRuleForm({ ...ruleForm, department: e.target.value })}
+                className="px-2.5 py-1.5 rounded border border-slate-300"
+              >
+                <option value="">School-wide Default</option>
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </select>
+              <select
+                value={ruleForm.employee}
+                onChange={(e) => setRuleForm({ ...ruleForm, employee: e.target.value })}
+                className="px-2.5 py-1.5 rounded border border-slate-300"
+              >
+                <option value="">All Staff in Scope</option>
+                {employees.map((e) => (
+                  <option key={e.id} value={e.id}>{e.employee_code} - {e.full_name}</option>
+                ))}
+              </select>
+              <input
+                type="time"
+                value={ruleForm.school_start_time}
+                onChange={(e) => setRuleForm({ ...ruleForm, school_start_time: e.target.value })}
+                className="px-2.5 py-1.5 rounded border border-slate-300"
+              />
+              <input
+                type="time"
+                value={ruleForm.school_end_time}
+                onChange={(e) => setRuleForm({ ...ruleForm, school_end_time: e.target.value })}
+                className="px-2.5 py-1.5 rounded border border-slate-300"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!ruleForm.name.trim()) return;
+                await apiRequest("/rule-versions/", {
+                  method: "POST",
+                  body: JSON.stringify({
+                    version_number: ruleVersions.length + 1,
+                    name: ruleForm.name,
+                    department: ruleForm.department || null,
+                    employee: ruleForm.employee || null,
+                    is_active: true,
+                    rules_json: {
+                      school_start_time: ruleForm.school_start_time,
+                      school_end_time: ruleForm.school_end_time,
+                      duplicate_protection_minutes: Number(ruleForm.duplicate_protection_minutes),
+                      half_day_policy: ruleForm.half_day_policy,
+                      auto_checkout_time: ruleForm.auto_checkout_time,
+                    },
+                  }),
+                });
+                setRuleForm({ ...ruleForm, name: "" });
+                loadAll();
+              }}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 text-white font-semibold"
+            >
+              Add Rule Version
+            </button>
+            <div className="divide-y divide-slate-100 max-h-36 overflow-y-auto">
+              {ruleVersions.map((rv) => (
+                <div key={rv.id} className="py-1.5 flex items-center justify-between">
+                  <span>
+                    <b>v{rv.version_number} · {rv.name}</b> ({rv.employee_name || rv.department_name || "Default"})
+                  </span>
+                  <span className="font-mono text-slate-500">
+                    {rv.rules_json?.school_start_time || "—"}–{rv.rules_json?.school_end_time || "—"}
+                  </span>
+                </div>
+              ))}
+              {ruleVersions.length === 0 && <div className="py-2 text-slate-400">Using school base policy.</div>}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Holidays & Leaves */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+          <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+            <Calendar className="w-4 h-4 text-blue-600" /> Holiday Calendar
+          </h4>
+          {userRole === "ADMIN" && (
+            <form onSubmit={addHoliday} className="flex flex-wrap gap-2 text-xs">
+              <input
+                type="date"
+                required
+                value={holidayForm.holiday_date}
+                onChange={(e) => setHolidayForm({ ...holidayForm, holiday_date: e.target.value })}
+                className="px-2.5 py-1.5 rounded border border-slate-300"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Holiday name"
+                value={holidayForm.name}
+                onChange={(e) => setHolidayForm({ ...holidayForm, name: e.target.value })}
+                className="px-2.5 py-1.5 rounded border border-slate-300 flex-1"
+              />
+              <button type="submit" className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-blue-600 text-white font-semibold">
+                <Plus className="w-3.5 h-3.5" /> Add
+              </button>
+            </form>
+          )}
+          <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto text-xs">
+            {holidays.map((h) => (
+              <div key={h.id} className="py-2 flex items-center justify-between">
+                <div>
+                  <span className="font-mono font-semibold">{h.holiday_date}</span> — {h.name}
+                </div>
+                {userRole === "ADMIN" && (
+                  <button onClick={() => deleteHoliday(h.id)} className="text-red-600">
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
+            {holidays.length === 0 && <div className="py-4 text-slate-400">No holidays added.</div>}
+          </div>
+        </div>
+
+        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+          <h4 className="text-sm font-bold text-slate-900">Leave Records</h4>
+          {userRole === "ADMIN" && (
+            <form onSubmit={addLeave} className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+              <select
+                required
+                value={leaveForm.employee}
+                onChange={(e) => setLeaveForm({ ...leaveForm, employee: e.target.value })}
+                className="px-2 py-1.5 rounded border border-slate-300 col-span-2"
+              >
+                <option value="">Select Teacher</option>
+                {employees.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.employee_code} - {e.full_name}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="date"
+                required
+                value={leaveForm.leave_date}
+                onChange={(e) => setLeaveForm({ ...leaveForm, leave_date: e.target.value })}
+                className="px-2 py-1.5 rounded border border-slate-300"
+              />
+              <select
+                value={leaveForm.leave_type}
+                onChange={(e) => setLeaveForm({ ...leaveForm, leave_type: e.target.value })}
+                className="px-2 py-1.5 rounded border border-slate-300"
+              >
+                <option value="CL">Casual (CL)</option>
+                <option value="SL">Sick (SL)</option>
+                <option value="PL">Paid (PL)</option>
+                <option value="COFF">Comp Off</option>
+              </select>
+              <input
+                type="text"
+                placeholder="Reason"
+                value={leaveForm.reason}
+                onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })}
+                className="px-2 py-1.5 rounded border border-slate-300 col-span-3"
+              />
+              <button type="submit" className="px-3 py-1.5 rounded bg-blue-600 text-white font-semibold">
+                Save Leave
+              </button>
+            </form>
+          )}
+          <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto text-xs">
+            {leaves.map((l) => (
+              <div key={l.id} className="py-2 flex items-center justify-between">
+                <div>
+                  <b>{l.employee_name}</b> · <span className="font-mono">{l.leave_date}</span> ({l.leave_type})
+                </div>
+                <span className="text-slate-500">{l.status}</span>
+              </div>
+            ))}
+            {leaves.length === 0 && <div className="py-4 text-slate-400">No leave entries yet.</div>}
+          </div>
+        </div>
+      </div>
+
+      {/* Users & Audit Logs (Admin Only) */}
+      {userRole === "ADMIN" && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+            <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Shield className="w-4 h-4 text-blue-600" /> Authorized Portal Users
+            </h4>
+            <form onSubmit={createUser} className="grid grid-cols-2 gap-2 text-xs">
+              <input
+                type="text"
+                required
+                placeholder="Username"
+                value={userForm.username}
+                onChange={(e) => setUserForm({ ...userForm, username: e.target.value })}
+                className="px-2.5 py-1.5 rounded border border-slate-300"
+              />
+              <select
+                value={userForm.role}
+                onChange={(e) => setUserForm({ ...userForm, role: e.target.value })}
+                className="px-2.5 py-1.5 rounded border border-slate-300"
+              >
+                <option value="PRINCIPAL">Principal (View + Reports)</option>
+                <option value="ADMIN">Administrator (Full)</option>
+                <option value="VIEWER">Staff Viewer (Read-only)</option>
+              </select>
+              <input
+                type="password"
+                required
+                minLength={8}
+                placeholder="Password (min 8 chars)"
+                value={userForm.password}
+                onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
+                className="px-2.5 py-1.5 rounded border border-slate-300"
+              />
+              <button type="submit" className="px-3 py-1.5 rounded bg-slate-800 text-white font-semibold">
+                Create User
+              </button>
+            </form>
+            <div className="divide-y divide-slate-100 text-xs">
+              {users.map((u) => (
+                <div key={u.id} className="py-2 flex items-center justify-between">
+                  <span><b>{u.username}</b> ({u.role})</span>
+                  <span className="text-slate-400">{u.is_active ? "Active" : "Disabled"}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+            <h4 className="text-sm font-bold text-slate-900">Security Audit Trail</h4>
+            <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto text-xs">
+              {auditLogs.map((a) => (
+                <div key={a.id} className="py-2">
+                  <div className="font-semibold text-slate-800">
+                    [{a.action}] {a.actor_username}
+                  </div>
+                  <div className="text-slate-600">{a.summary}</div>
+                  <div className="text-[10px] text-slate-400">
+                    {new Date(a.created_at).toLocaleString()} · IP {a.ip_address || "local"}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

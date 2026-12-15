@@ -1,0 +1,947 @@
+"""Durable SyncQueueItem outbox & bidirectional Supabase synchronization service."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import socket
+import urllib.request
+from datetime import date, datetime, timedelta
+from typing import Iterable
+
+from django.conf import settings
+from django.db import connections, transaction
+from django.utils import timezone
+
+from attendance.models import (
+    AttendanceCorrection,
+    AttendancePolicy,
+    AttendanceRecord,
+    AttendanceRuleVersion,
+    Department,
+    Device,
+    DeviceHealth,
+    Employee,
+    Holiday,
+    IgnoredPunchLog,
+    LeaveRecord,
+    RawPunchLog,
+    ServiceHeartbeat,
+    Shift,
+    SyncLog,
+    SyncQueueItem,
+)
+
+logger = logging.getLogger(__name__)
+
+ENTITY_ORDER = {
+    "DEPARTMENT": 10,
+    "SHIFT": 20,
+    "DEVICE": 30,
+    "EMPLOYEE": 40,
+    "ATTENDANCE_RULE_VERSION": 50,
+    "ATTENDANCE_POLICY": 60,
+    "HOLIDAY": 70,
+    "LEAVE_RECORD": 80,
+    "RAW_PUNCH": 90,
+    "IGNORED_PUNCH": 100,
+    "ATTENDANCE_RECORD": 110,
+    "ATTENDANCE_CORRECTION": 120,
+    "DEVICE_HEALTH": 130,
+    "SERVICE_HEARTBEAT": 140,
+}
+
+
+def is_supabase_target_available() -> bool:
+    """Return True when local SQLite is primary and a separate `supabase` DB alias exists."""
+    default_engine = connections.databases.get("default", {}).get("ENGINE", "")
+    if "postgresql" in default_engine:
+        # Cloud app running directly against Supabase Postgres
+        return False
+    return "supabase" in connections.databases
+
+
+def check_internet_connectivity(timeout: float = 3.0) -> dict:
+    """Check network connectivity without blocking long."""
+    host = "1.1.1.1"
+    url = getattr(settings, "SUPABASE_URL", "") or "https://supabase.com"
+    try:
+        hostname = url.replace("https://", "").replace("http://", "").split("/")[0]
+        if hostname:
+            host = hostname
+    except Exception:
+        pass
+    try:
+        sock = socket.create_connection((host, 443), timeout=timeout)
+        sock.close()
+        return {"connected": True, "host": host}
+    except Exception as exc:
+        return {"connected": False, "host": host, "error": str(exc)}
+
+
+def test_local_db_connection() -> dict:
+    try:
+        with connections["default"].cursor() as cur:
+            cur.execute("SELECT 1")
+            cur.fetchone()
+        return {"ok": True, "engine": connections.databases["default"]["ENGINE"]}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def test_supabase_connection() -> dict:
+    alias = "supabase" if "supabase" in connections.databases else "default"
+    engine = connections.databases.get(alias, {}).get("ENGINE", "")
+    if "postgresql" not in engine:
+        return {"ok": False, "configured": False, "error": "SUPABASE_DB_URL is not configured."}
+    try:
+        with connections[alias].cursor() as cur:
+            cur.execute("SELECT 1, current_database()")
+            row = cur.fetchone()
+        return {
+            "ok": True,
+            "configured": True,
+            "alias": alias,
+            "database": row[1] if row else "postgres",
+        }
+    except Exception as exc:
+        return {"ok": False, "configured": True, "alias": alias, "error": str(exc)}
+
+
+def _compute_hash(payload: dict) -> str:
+    encoded = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:32]
+
+
+def enqueue_entities(
+    entity_type: str,
+    pks: Iterable[int | str],
+    operation: str = "UPSERT",
+) -> int:
+    """Enqueue unique entities into SyncQueueItem when Supabase sync is enabled."""
+    if not is_supabase_target_available():
+        return 0
+    pk_strs = [str(p) for p in dict.fromkeys(pks) if p is not None and str(p) != ""]
+    if not pk_strs:
+        return 0
+
+    existing_pending = set(
+        SyncQueueItem.objects.filter(
+            entity_type=entity_type,
+            entity_pk__in=pk_strs,
+            status__in=[SyncQueueItem.STATUS_PENDING, SyncQueueItem.STATUS_FAILED],
+        ).values_list("entity_pk", flat=True)
+    )
+    now = timezone.now()
+    to_create = [
+        SyncQueueItem(
+            entity_type=entity_type,
+            entity_pk=pk_s,
+            operation=operation,
+            status=SyncQueueItem.STATUS_PENDING,
+            next_retry_at=now,
+        )
+        for pk_s in pk_strs
+        if pk_s not in existing_pending
+    ]
+    if to_create:
+        SyncQueueItem.objects.bulk_create(to_create, batch_size=500)
+    return len(to_create)
+
+
+def enqueue_all_unsynced(limit_per_type: int = 10000) -> dict[str, int]:
+    """Queue any local rows missing in Supabase or needing upsert."""
+    if not is_supabase_target_available():
+        return {}
+    counts: dict[str, int] = {}
+    pairs = [
+        ("DEPARTMENT", Department.objects.values_list("id", flat=True)),
+        ("SHIFT", Shift.objects.values_list("id", flat=True)),
+        ("DEVICE", Device.objects.values_list("id", flat=True)),
+        ("EMPLOYEE", Employee.objects.values_list("id", flat=True)),
+        ("ATTENDANCE_RULE_VERSION", AttendanceRuleVersion.objects.values_list("id", flat=True)),
+        ("ATTENDANCE_POLICY", AttendancePolicy.objects.values_list("id", flat=True)),
+        ("HOLIDAY", Holiday.objects.values_list("id", flat=True)),
+        ("LEAVE_RECORD", LeaveRecord.objects.values_list("id", flat=True)),
+        (
+            "RAW_PUNCH",
+            RawPunchLog.objects.exclude(sync_status="SYNCED")
+            .order_by("id")
+            .values_list("id", flat=True)[:limit_per_type],
+        ),
+        (
+            "ATTENDANCE_RECORD",
+            AttendanceRecord.objects.filter(cloud_synced_at__isnull=True)
+            .order_by("id")
+            .values_list("id", flat=True)[:limit_per_type],
+        ),
+        ("DEVICE_HEALTH", DeviceHealth.objects.values_list("id", flat=True)),
+        ("SERVICE_HEARTBEAT", ServiceHeartbeat.objects.values_list("id", flat=True)),
+    ]
+    for etype, qs in pairs:
+        added = enqueue_entities(etype, list(qs))
+        if added:
+            counts[etype] = added
+    return counts
+
+
+class _SupabaseFKMapper:
+    """Lazily resolves natural keys to Supabase primary keys."""
+
+    def __init__(self, alias: str = "supabase"):
+        self.alias = alias
+        self._depts: dict[str, int] | None = None
+        self._shifts: dict[str, int] | None = None
+        self._devices: dict[tuple[int | None, str, str], int] | None = None
+        self._device_by_local_id: dict[int, int] = {}
+        self._emps: dict[str, int] | None = None
+        self._emp_by_local_id: dict[int, int] = {}
+        self._rule_versions: dict[tuple[int, str], int] | None = None
+
+    def dept_map(self) -> dict[str, int]:
+        if self._depts is None:
+            self._depts = {
+                name.lower(): pk
+                for pk, name in Department.objects.using(self.alias).values_list("id", "name")
+            }
+        return self._depts
+
+    def shift_map(self) -> dict[str, int]:
+        if self._shifts is None:
+            self._shifts = {
+                code: pk
+                for pk, code in Shift.objects.using(self.alias).values_list("id", "code")
+            }
+        return self._shifts
+
+    def emp_map(self) -> dict[str, int]:
+        if self._emps is None:
+            self._emps = {
+                code: pk
+                for pk, code in Employee.objects.using(self.alias).values_list("id", "employee_code")
+            }
+        return self._emps
+
+    def resolve_device_id(self, local_dev: Device | None) -> int | None:
+        if local_dev is None:
+            return None
+        if local_dev.id in self._device_by_local_id:
+            return self._device_by_local_id[local_dev.id]
+        remote = None
+        if local_dev.source_id is not None:
+            remote = Device.objects.using(self.alias).filter(source_id=local_dev.source_id).first()
+        if remote is None and local_dev.serial_number:
+            remote = Device.objects.using(self.alias).filter(serial_number=local_dev.serial_number).first()
+        if remote is None:
+            remote = Device.objects.using(self.alias).filter(name=local_dev.name).first()
+        if remote is not None:
+            self._device_by_local_id[local_dev.id] = remote.id
+            return remote.id
+        return None
+
+    def resolve_emp_id(self, local_emp: Employee | None) -> int | None:
+        if local_emp is None:
+            return None
+        if local_emp.id in self._emp_by_local_id:
+            return self._emp_by_local_id[local_emp.id]
+        rid = self.emp_map().get(local_emp.employee_code)
+        if rid is not None:
+            self._emp_by_local_id[local_emp.id] = rid
+        return rid
+
+
+def _upsert_batch_for_type(
+    entity_type: str,
+    pks: list[str],
+    mapper: _SupabaseFKMapper,
+    alias: str = "supabase",
+) -> None:
+    """Idempotent batch upsert of one entity_type into Supabase Postgres."""
+    int_pks = []
+    for p in pks:
+        try:
+            int_pks.append(int(p))
+        except ValueError:
+            pass
+    if not int_pks:
+        return
+
+    now = timezone.now()
+
+    if entity_type == "DEPARTMENT":
+        items = list(Department.objects.filter(id__in=int_pks))
+        for d in items:
+            Department.objects.using(alias).update_or_create(
+                name=d.name,
+                defaults={
+                    "source_id": d.source_id,
+                    "short_name": d.short_name,
+                    "description": d.description,
+                    "rule_overrides_json": d.rule_overrides_json,
+                    "is_active": d.is_active,
+                },
+            )
+        mapper._depts = None
+        return
+
+    if entity_type == "SHIFT":
+        for s in Shift.objects.filter(id__in=int_pks):
+            Shift.objects.using(alias).update_or_create(
+                code=s.code,
+                defaults={
+                    "source_id": s.source_id,
+                    "name": s.name,
+                    "begin_time": s.begin_time,
+                    "end_time": s.end_time,
+                    "duration_minutes": s.duration_minutes,
+                    "grace_minutes": s.grace_minutes,
+                    "is_active": s.is_active,
+                },
+            )
+        mapper._shifts = None
+        return
+
+    if entity_type == "DEVICE":
+        for dev in Device.objects.filter(id__in=int_pks):
+            lookup = {"source_id": dev.source_id} if dev.source_id is not None else {"name": dev.name}
+            Device.objects.using(alias).update_or_create(
+                **lookup,
+                defaults={
+                    "name": dev.name,
+                    "short_name": dev.short_name,
+                    "serial_number": dev.serial_number,
+                    "ip_address": dev.ip_address,
+                    "connection_type": dev.connection_type,
+                    "device_direction": dev.device_direction,
+                    "is_real_time": dev.is_real_time,
+                    "is_virtual": dev.is_virtual,
+                    "last_log_download_at": dev.last_log_download_at,
+                    "user_count": dev.user_count,
+                    "fp_count": dev.fp_count,
+                    "att_logs_count": dev.att_logs_count,
+                },
+            )
+        mapper._device_by_local_id.clear()
+        return
+
+    if entity_type == "EMPLOYEE":
+        dmap = mapper.dept_map()
+        for emp in Employee.objects.select_related("department").filter(id__in=int_pks):
+            dept_id = dmap.get(emp.department.name.lower())
+            if dept_id is None:
+                remote_dept, _ = Department.objects.using(alias).get_or_create(
+                    name=emp.department.name,
+                    defaults={"short_name": emp.department.short_name, "is_active": True},
+                )
+                dept_id = remote_dept.id
+                dmap[emp.department.name.lower()] = dept_id
+            Employee.objects.using(alias).update_or_create(
+                employee_code=emp.employee_code,
+                defaults={
+                    "source_employee_id": emp.source_employee_id,
+                    "device_code": emp.device_code,
+                    "full_name": emp.full_name,
+                    "department_id": dept_id,
+                    "designation": emp.designation,
+                    "employment_type": emp.employment_type,
+                    "gender": emp.gender,
+                    "date_of_joining": emp.date_of_joining,
+                    "status": emp.status,
+                    "is_active": emp.is_active,
+                    "phone_number": emp.phone_number,
+                    "email": emp.email,
+                    "rule_overrides_json": emp.rule_overrides_json,
+                },
+            )
+        mapper._emps = None
+        mapper._emp_by_local_id.clear()
+        return
+
+    if entity_type == "ATTENDANCE_RULE_VERSION":
+        dmap = mapper.dept_map()
+        emap = mapper.emp_map()
+        for rv in AttendanceRuleVersion.objects.select_related("department", "employee").filter(id__in=int_pks):
+            r_dept_id = dmap.get(rv.department.name.lower()) if rv.department else None
+            r_emp_id = emap.get(rv.employee.employee_code) if rv.employee else None
+            AttendanceRuleVersion.objects.using(alias).update_or_create(
+                version_number=rv.version_number,
+                name=rv.name,
+                defaults={
+                    "description": rv.description,
+                    "department_id": r_dept_id,
+                    "employee_id": r_emp_id,
+                    "effective_from": rv.effective_from,
+                    "effective_to": rv.effective_to,
+                    "is_active": rv.is_active,
+                    "rules_json": rv.rules_json,
+                },
+            )
+        return
+
+    if entity_type == "ATTENDANCE_POLICY":
+        for p in AttendancePolicy.objects.filter(id__in=int_pks):
+            AttendancePolicy.objects.using(alias).update_or_create(
+                pk=1,
+                defaults={
+                    "school_name": p.school_name,
+                    "school_start_time": p.school_start_time,
+                    "school_end_time": p.school_end_time,
+                    "working_hours_minutes": p.working_hours_minutes,
+                    "grace_late_minutes": p.grace_late_minutes,
+                    "grace_early_minutes": p.grace_early_minutes,
+                    "half_day_threshold_minutes": p.half_day_threshold_minutes,
+                    "absent_threshold_minutes": p.absent_threshold_minutes,
+                    "weekly_off_days": p.weekly_off_days,
+                    "use_smartoffice_status_as_truth": p.use_smartoffice_status_as_truth,
+                    "min_punch_pair_minutes": p.min_punch_pair_minutes,
+                    "sync_interval_minutes": p.sync_interval_minutes,
+                    "morning_sync_interval_minutes": p.morning_sync_interval_minutes,
+                    "afternoon_sync_interval_minutes": p.afternoon_sync_interval_minutes,
+                    "timezone_name": p.timezone_name,
+                    "earliest_normal_checkout_time": p.earliest_normal_checkout_time,
+                    "afternoon_session_start": p.afternoon_session_start,
+                    "duplicate_protection_minutes": p.duplicate_protection_minutes,
+                    "checkin_debounce_minutes": p.checkin_debounce_minutes,
+                    "checkout_debounce_minutes": p.checkout_debounce_minutes,
+                    "checkout_policy": p.checkout_policy,
+                    "half_day_policy": p.half_day_policy,
+                    "auto_checkout_enabled": p.auto_checkout_enabled,
+                    "auto_checkout_time": p.auto_checkout_time,
+                    "essl_device_ip": p.essl_device_ip,
+                    "essl_device_port": p.essl_device_port,
+                    "essl_device_serial": p.essl_device_serial,
+                    "essl_direct_enabled": p.essl_direct_enabled,
+                    "device_fetch_mode": p.device_fetch_mode,
+                    "device_fetch_interval_seconds": p.device_fetch_interval_seconds,
+                    "supabase_sync_interval_seconds": p.supabase_sync_interval_seconds,
+                    "sync_batch_size": p.sync_batch_size,
+                    "max_sync_retries": p.max_sync_retries,
+                    "report_color_mode": p.report_color_mode,
+                    "config_version": p.config_version,
+                    "cloud_synced_at": now,
+                },
+            )
+            AttendancePolicy.objects.filter(pk=p.pk).update(cloud_synced_at=now)
+        return
+
+    if entity_type == "HOLIDAY":
+        for h in Holiday.objects.filter(id__in=int_pks):
+            Holiday.objects.using(alias).update_or_create(
+                holiday_date=h.holiday_date,
+                defaults={
+                    "name": h.name,
+                    "holiday_type": h.holiday_type,
+                    "description": h.description,
+                },
+            )
+        return
+
+    if entity_type == "LEAVE_RECORD":
+        for lr in LeaveRecord.objects.select_related("employee").filter(id__in=int_pks):
+            remp_id = mapper.resolve_emp_id(lr.employee)
+            if remp_id is None:
+                continue
+            LeaveRecord.objects.using(alias).update_or_create(
+                employee_id=remp_id,
+                leave_date=lr.leave_date,
+                defaults={
+                    "leave_type": lr.leave_type,
+                    "duration_days": lr.duration_days,
+                    "reason": lr.reason,
+                    "status": lr.status,
+                },
+            )
+        return
+
+    if entity_type == "RAW_PUNCH":
+        punches = list(RawPunchLog.objects.select_related("device", "employee").filter(id__in=int_pks))
+        rows = []
+        for rp in punches:
+            rdev_id = mapper.resolve_device_id(rp.device)
+            remp_id = mapper.resolve_emp_id(rp.employee)
+            rows.append(
+                RawPunchLog(
+                    source_table=rp.source_table,
+                    source_log_id=rp.source_log_id,
+                    device_id=rdev_id,
+                    employee_id=remp_id,
+                    user_code=rp.user_code,
+                    punch_time=rp.punch_time,
+                    direction=rp.direction,
+                    verification_mode=rp.verification_mode,
+                    download_time=rp.download_time,
+                    event_uid=rp.event_uid,
+                    source_device_serial=rp.source_device_serial,
+                    device_status=rp.device_status,
+                    punch_state=rp.punch_state,
+                    is_ignored=rp.is_ignored,
+                    ignore_reason=rp.ignore_reason,
+                    sync_status="SYNCED",
+                    synced_at=now,
+                )
+            )
+        if rows:
+            # Handle null device uniqueness safely alongside unique constraint
+            RawPunchLog.objects.using(alias).bulk_create(
+                rows,
+                update_conflicts=True,
+                unique_fields=["user_code", "punch_time", "device"],
+                update_fields=[
+                    "employee_id",
+                    "event_uid",
+                    "source_device_serial",
+                    "device_status",
+                    "punch_state",
+                    "is_ignored",
+                    "ignore_reason",
+                    "sync_status",
+                    "synced_at",
+                ],
+                batch_size=300,
+            )
+            RawPunchLog.objects.filter(id__in=[p.id for p in punches]).update(
+                sync_status="SYNCED", synced_at=now
+            )
+        return
+
+    if entity_type == "ATTENDANCE_RECORD":
+        recs = list(
+            AttendanceRecord.objects.select_related("employee", "department", "shift").filter(
+                id__in=int_pks
+            )
+        )
+        dmap = mapper.dept_map()
+        smap = mapper.shift_map()
+        remote_rows: list[AttendanceRecord] = []
+        synced_local_ids: list[int] = []
+        for rec in recs:
+            remp_id = mapper.resolve_emp_id(rec.employee)
+            rdept_id = dmap.get(rec.department.name.lower())
+            if remp_id is None or rdept_id is None:
+                continue
+            rshift_id = smap.get(rec.shift.code) if rec.shift else None
+            synced_local_ids.append(rec.id)
+            remote_rows.append(
+                AttendanceRecord(
+                    employee_id=remp_id,
+                    attendance_date=rec.attendance_date,
+                    department_id=rdept_id,
+                    shift_id=rshift_id,
+                    shift_code=rec.shift_code,
+                    scheduled_in=rec.scheduled_in,
+                    scheduled_out=rec.scheduled_out,
+                    actual_in=rec.actual_in,
+                    actual_out=rec.actual_out,
+                    is_system_entry_out=rec.is_system_entry_out,
+                    work_duration_minutes=rec.work_duration_minutes,
+                    overtime_minutes=rec.overtime_minutes,
+                    total_duration_minutes=rec.total_duration_minutes,
+                    late_by_minutes=rec.late_by_minutes,
+                    early_by_minutes=rec.early_by_minutes,
+                    school_late_minutes=rec.school_late_minutes,
+                    school_early_minutes=rec.school_early_minutes,
+                    status_code=rec.status_code,
+                    source_status_code=rec.source_status_code,
+                    detailed_status=rec.detailed_status,
+                    punch_records=rec.punch_records,
+                    missed_in_punch=rec.missed_in_punch,
+                    missed_out_punch=rec.missed_out_punch,
+                    is_on_leave=rec.is_on_leave,
+                    leave_type=rec.leave_type,
+                    is_holiday=rec.is_holiday,
+                    is_weekly_off=rec.is_weekly_off,
+                    is_late=rec.is_late,
+                    is_early_departure=rec.is_early_departure,
+                    is_admin_overridden=rec.is_admin_overridden,
+                    override_reason=rec.override_reason,
+                    overridden_at=rec.overridden_at,
+                    source_type=rec.source_type,
+                    source_attendance_log_id=rec.source_attendance_log_id,
+                    last_synced_at=rec.last_synced_at,
+                    punctuality_status=rec.punctuality_status,
+                    checkout_source=rec.checkout_source,
+                    verified_checkout=rec.verified_checkout,
+                    auto_checkout_at=rec.auto_checkout_at,
+                    auto_checkout_reason=rec.auto_checkout_reason,
+                    verified_work_minutes=rec.verified_work_minutes,
+                    estimated_work_minutes=rec.estimated_work_minutes,
+                    is_half_day=rec.is_half_day,
+                    half_day_reason=rec.half_day_reason,
+                    ambiguous_punch=rec.ambiguous_punch,
+                    review_note=rec.review_note,
+                    last_calculated_at=rec.last_calculated_at,
+                    cloud_synced_at=now,
+                    sync_version=rec.sync_version,
+                )
+            )
+        if remote_rows:
+            AttendanceRecord.objects.using(alias).bulk_create(
+                remote_rows,
+                update_conflicts=True,
+                unique_fields=["employee", "attendance_date"],
+                update_fields=[
+                    "department_id",
+                    "shift_id",
+                    "shift_code",
+                    "scheduled_in",
+                    "scheduled_out",
+                    "actual_in",
+                    "actual_out",
+                    "is_system_entry_out",
+                    "work_duration_minutes",
+                    "overtime_minutes",
+                    "total_duration_minutes",
+                    "late_by_minutes",
+                    "early_by_minutes",
+                    "school_late_minutes",
+                    "school_early_minutes",
+                    "status_code",
+                    "source_status_code",
+                    "detailed_status",
+                    "punch_records",
+                    "missed_in_punch",
+                    "missed_out_punch",
+                    "is_on_leave",
+                    "leave_type",
+                    "is_holiday",
+                    "is_weekly_off",
+                    "is_late",
+                    "is_early_departure",
+                    "is_admin_overridden",
+                    "override_reason",
+                    "overridden_at",
+                    "source_type",
+                    "last_synced_at",
+                    "punctuality_status",
+                    "checkout_source",
+                    "verified_checkout",
+                    "auto_checkout_at",
+                    "auto_checkout_reason",
+                    "verified_work_minutes",
+                    "estimated_work_minutes",
+                    "is_half_day",
+                    "half_day_reason",
+                    "ambiguous_punch",
+                    "review_note",
+                    "last_calculated_at",
+                    "cloud_synced_at",
+                    "sync_version",
+                ],
+                batch_size=300,
+            )
+            AttendanceRecord.objects.filter(id__in=synced_local_ids).update(cloud_synced_at=now)
+        return
+
+    if entity_type == "DEVICE_HEALTH":
+        for dh in DeviceHealth.objects.select_related("device").filter(id__in=int_pks):
+            rdev_id = mapper.resolve_device_id(dh.device)
+            if rdev_id is None:
+                continue
+            DeviceHealth.objects.using(alias).update_or_create(
+                device_id=rdev_id,
+                defaults={
+                    "is_reachable": dh.is_reachable,
+                    "last_ping_at": dh.last_ping_at,
+                    "last_successful_fetch_at": dh.last_successful_fetch_at,
+                    "last_fetched_punch_time": dh.last_fetched_punch_time,
+                    "device_clock_time": dh.device_clock_time,
+                    "clock_drift_seconds": dh.clock_drift_seconds,
+                    "firmware_version": dh.firmware_version,
+                    "device_log_count": dh.device_log_count,
+                    "device_user_count": dh.device_user_count,
+                    "unmapped_user_codes_json": dh.unmapped_user_codes_json,
+                    "consecutive_failures": dh.consecutive_failures,
+                    "last_error": dh.last_error,
+                },
+            )
+        return
+
+    if entity_type == "SERVICE_HEARTBEAT":
+        for hb in ServiceHeartbeat.objects.filter(id__in=int_pks):
+            ServiceHeartbeat.objects.using(alias).update_or_create(
+                service_name=hb.service_name,
+                defaults={
+                    "host_name": hb.host_name,
+                    "pid": hb.pid,
+                    "status": hb.status,
+                    "fetch_mode": hb.fetch_mode,
+                    "last_heartbeat_at": hb.last_heartbeat_at,
+                    "last_device_fetch_at": hb.last_device_fetch_at,
+                    "last_cloud_sync_at": hb.last_cloud_sync_at,
+                    "last_auto_checkout_date": hb.last_auto_checkout_date,
+                    "pending_queue_count": hb.pending_queue_count,
+                    "failed_queue_count": hb.failed_queue_count,
+                    "last_error": hb.last_error,
+                    "meta_json": hb.meta_json,
+                },
+            )
+        return
+
+
+def process_sync_queue(
+    batch_size: int | None = None,
+    max_items: int = 2000,
+    alias: str = "supabase",
+) -> dict:
+    """Process due SyncQueueItem entries in FK-safe dependency batches."""
+    if not is_supabase_target_available():
+        return {"ok": True, "skipped": True, "reason": "Direct Supabase target not active", "synced": 0, "failed": 0}
+
+    policy = AttendancePolicy.get_solo()
+    effective_batch = int(batch_size or getattr(policy, "sync_batch_size", 200) or 200)
+    max_retries = int(getattr(policy, "max_sync_retries", 5) or 5)
+    now = timezone.now()
+
+    due_items = list(
+        SyncQueueItem.objects.filter(
+            status__in=[SyncQueueItem.STATUS_PENDING, SyncQueueItem.STATUS_FAILED],
+            next_retry_at__lte=now,
+        ).order_by("id")[:max_items]
+    )
+    if not due_items:
+        return {"ok": True, "synced": 0, "failed": 0, "pending": SyncQueueItem.objects.filter(status__in=[SyncQueueItem.STATUS_PENDING, SyncQueueItem.STATUS_FAILED]).count()}
+
+    due_items.sort(key=lambda item: (ENTITY_ORDER.get(item.entity_type, 999), item.id))
+
+    # Group into homogeneous chunks of `effective_batch`
+    mapper = _SupabaseFKMapper(alias=alias)
+    synced_count = 0
+    failed_count = 0
+    last_error = ""
+
+    # Group by entity_type preserving priority order
+    groups: list[tuple[str, list[SyncQueueItem]]] = []
+    cur_type = None
+    cur_list: list[SyncQueueItem] = []
+    for item in due_items:
+        if item.entity_type != cur_type or len(cur_list) >= effective_batch:
+            if cur_list:
+                groups.append((cur_type, cur_list))
+            cur_type = item.entity_type
+            cur_list = [item]
+        else:
+            cur_list.append(item)
+    if cur_list:
+        groups.append((cur_type, cur_list))
+
+    for etype, batch_items in groups:
+        pks = [item.entity_pk for item in batch_items]
+        item_ids = [item.id for item in batch_items]
+        try:
+            with transaction.atomic(using=alias):
+                _upsert_batch_for_type(etype, pks, mapper=mapper, alias=alias)
+            # Only mark SYNCED after confirmed cloud transaction commit!
+            SyncQueueItem.objects.filter(id__in=item_ids).update(
+                status=SyncQueueItem.STATUS_SYNCED,
+                synced_at=timezone.now(),
+                last_error="",
+            )
+            synced_count += len(batch_items)
+        except Exception as exc:
+            err_msg = str(exc)[:500]
+            last_error = err_msg
+            logger.warning("Supabase batch sync failed for %s (%s items): %s", etype, len(batch_items), err_msg)
+            for qitem in batch_items:
+                retries = (qitem.retry_count or 0) + 1
+                backoff_secs = min(900, 10 * (2 ** min(retries, 7)))
+                qitem.retry_count = retries
+                qitem.last_error = err_msg
+                qitem.next_retry_at = timezone.now() + timedelta(seconds=backoff_secs)
+                qitem.status = (
+                    SyncQueueItem.STATUS_DEAD_LETTER
+                    if retries >= max_retries
+                    else SyncQueueItem.STATUS_FAILED
+                )
+                qitem.save(update_fields=["retry_count", "last_error", "next_retry_at", "status", "updated_at"])
+            failed_count += len(batch_items)
+
+    return {
+        "ok": failed_count == 0,
+        "synced": synced_count,
+        "failed": failed_count,
+        "last_error": last_error,
+        "pending": SyncQueueItem.objects.filter(
+            status__in=[SyncQueueItem.STATUS_PENDING, SyncQueueItem.STATUS_FAILED]
+        ).count(),
+    }
+
+
+def pull_cloud_changes(alias: str = "supabase") -> dict:
+    """Pull versioned policy changes & cloud-admin manual overrides without causing sync loops."""
+    if not is_supabase_target_available():
+        return {"pulled_policy": False, "pulled_overrides": 0}
+
+    pulled_policy = False
+    pulled_overrides = 0
+    local_policy = AttendancePolicy.get_solo()
+
+    try:
+        remote_policy = AttendancePolicy.objects.using(alias).filter(pk=1).first()
+        if remote_policy and (remote_policy.config_version or 1) > (local_policy.config_version or 1):
+            for field in [
+                "school_name",
+                "school_start_time",
+                "school_end_time",
+                "working_hours_minutes",
+                "grace_late_minutes",
+                "grace_early_minutes",
+                "half_day_threshold_minutes",
+                "absent_threshold_minutes",
+                "weekly_off_days",
+                "use_smartoffice_status_as_truth",
+                "min_punch_pair_minutes",
+                "earliest_normal_checkout_time",
+                "afternoon_session_start",
+                "duplicate_protection_minutes",
+                "checkin_debounce_minutes",
+                "checkout_debounce_minutes",
+                "checkout_policy",
+                "half_day_policy",
+                "auto_checkout_enabled",
+                "auto_checkout_time",
+                "device_fetch_mode",
+                "device_fetch_interval_seconds",
+                "supabase_sync_interval_seconds",
+                "sync_batch_size",
+                "max_sync_retries",
+                "report_color_mode",
+                "config_version",
+            ]:
+                setattr(local_policy, field, getattr(remote_policy, field))
+            local_policy.cloud_synced_at = timezone.now()
+            local_policy.save()
+            pulled_policy = True
+
+        # Pull cloud-overridden records newer than local overrides
+        remote_overrides = AttendanceRecord.objects.using(alias).select_related("employee").filter(
+            is_admin_overridden=True
+        )
+        for rrec in remote_overrides:
+            local_rec = AttendanceRecord.objects.filter(
+                employee__employee_code=rrec.employee.employee_code,
+                attendance_date=rrec.attendance_date,
+            ).first()
+            if not local_rec:
+                continue
+            remote_ts = rrec.overridden_at
+            local_ts = local_rec.overridden_at
+            if remote_ts and (not local_ts or remote_ts > local_ts) and rrec.sync_version > local_rec.sync_version:
+                before = {"status_code": local_rec.status_code, "actual_in": local_rec.actual_in, "actual_out": local_rec.actual_out}
+                for f in [
+                    "actual_in",
+                    "actual_out",
+                    "status_code",
+                    "detailed_status",
+                    "punctuality_status",
+                    "checkout_source",
+                    "verified_checkout",
+                    "is_half_day",
+                    "is_late",
+                    "is_early_departure",
+                    "is_admin_overridden",
+                    "override_reason",
+                    "overridden_at",
+                    "sync_version",
+                ]:
+                    setattr(local_rec, f, getattr(rrec, f))
+                local_rec.cloud_synced_at = timezone.now()
+                local_rec.save()
+                AttendanceCorrection.objects.create(
+                    attendance_record=local_rec,
+                    correction_type=AttendanceCorrection.TYPE_CLOUD_SYNC,
+                    before_json=before,
+                    after_json={"status_code": local_rec.status_code, "actual_in": local_rec.actual_in, "actual_out": local_rec.actual_out},
+                    reason=local_rec.override_reason or "Cloud manual correction",
+                    source="CLOUD",
+                    actor_username="cloud_admin",
+                )
+                pulled_overrides += 1
+    except Exception as exc:
+        logger.warning("pull_cloud_changes skipped: %s", exc)
+        return {"pulled_policy": pulled_policy, "pulled_overrides": pulled_overrides, "error": str(exc)}
+
+    return {"pulled_policy": pulled_policy, "pulled_overrides": pulled_overrides}
+
+
+def retry_failed_queue_items() -> int:
+    now = timezone.now()
+    return SyncQueueItem.objects.filter(
+        status__in=[SyncQueueItem.STATUS_FAILED, SyncQueueItem.STATUS_DEAD_LETTER]
+    ).update(status=SyncQueueItem.STATUS_PENDING, next_retry_at=now, retry_count=0)
+
+
+def reconcile_with_supabase(
+    start_date: date | None = None,
+    end_date: date | None = None,
+    queue_missing: bool = True,
+    alias: str = "supabase",
+) -> dict:
+    """Compare local SQLite counts & record keys against Supabase and enqueue missing records."""
+    if not is_supabase_target_available():
+        return {"ok": False, "error": "Local database is already pointing to Supabase or SUPABASE_DB_URL missing."}
+
+    local_emp_count = Employee.objects.count()
+    remote_emp_count = Employee.objects.using(alias).count()
+
+    att_local_qs = AttendanceRecord.objects.all()
+    att_remote_qs = AttendanceRecord.objects.using(alias).all()
+    punch_local_qs = RawPunchLog.objects.all()
+    punch_remote_qs = RawPunchLog.objects.using(alias).all()
+
+    if start_date:
+        att_local_qs = att_local_qs.filter(attendance_date__gte=start_date)
+        att_remote_qs = att_remote_qs.filter(attendance_date__gte=start_date)
+        punch_local_qs = punch_local_qs.filter(punch_time__date__gte=start_date)
+        punch_remote_qs = punch_remote_qs.filter(punch_time__date__gte=start_date)
+    if end_date:
+        att_local_qs = att_local_qs.filter(attendance_date__lte=end_date)
+        att_remote_qs = att_remote_qs.filter(attendance_date__lte=end_date)
+        punch_local_qs = punch_local_qs.filter(punch_time__date__lte=end_date)
+        punch_remote_qs = punch_remote_qs.filter(punch_time__date__lte=end_date)
+
+    local_att_keys = {
+        (code, d): pk
+        for pk, code, d in att_local_qs.values_list("id", "employee__employee_code", "attendance_date")
+    }
+    remote_att_keys = set(
+        att_remote_qs.values_list("employee__employee_code", "attendance_date")
+    )
+    missing_att_keys = [k for k in local_att_keys if k not in remote_att_keys]
+    missing_att_pks = [local_att_keys[k] for k in missing_att_keys]
+
+    local_punch_keys = {
+        (uc, timezone.localtime(pt)): pk
+        for pk, uc, pt in punch_local_qs.values_list("id", "user_code", "punch_time")
+    }
+    remote_punch_keys = {
+        (uc, timezone.localtime(pt))
+        for uc, pt in punch_remote_qs.values_list("user_code", "punch_time")
+    }
+    missing_punch_pks = [
+        pk for key, pk in local_punch_keys.items() if key not in remote_punch_keys
+    ]
+
+    queued_att = 0
+    queued_punches = 0
+    if queue_missing:
+        if Employee.objects.count() != Employee.objects.using(alias).count():
+            enqueue_entities("DEPARTMENT", Department.objects.values_list("id", flat=True))
+            enqueue_entities("EMPLOYEE", Employee.objects.values_list("id", flat=True))
+        enqueue_entities("DEVICE", Device.objects.values_list("id", flat=True))
+        queued_punches = enqueue_entities("RAW_PUNCH", missing_punch_pks)
+        queued_att = enqueue_entities("ATTENDANCE_RECORD", missing_att_pks)
+
+    return {
+        "ok": True,
+        "local_employees": local_emp_count,
+        "supabase_employees": remote_emp_count,
+        "local_attendance": len(local_att_keys),
+        "supabase_attendance": len(remote_att_keys),
+        "missing_attendance_in_supabase": len(missing_att_pks),
+        "local_raw_punches": len(local_punch_keys),
+        "supabase_raw_punches": len(remote_punch_keys),
+        "missing_raw_punches_in_supabase": len(missing_punch_pks),
+        "queued_attendance": queued_att,
+        "queued_raw_punches": queued_punches,
+    }

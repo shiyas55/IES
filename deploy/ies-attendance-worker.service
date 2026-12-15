@@ -1,0 +1,17 @@
+[Unit]
+Description=Irshad English School - Silent Biometric Attendance Sync Worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/ies-attendance
+ExecStart=/opt/ies-attendance/.venv/bin/python /opt/ies-attendance/backend/manage.py run_sync_worker
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

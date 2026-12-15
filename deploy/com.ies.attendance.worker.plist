@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.ies.attendance.worker</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/ies-attendance/.venv/bin/python</string>
+        <string>/opt/ies-attendance/backend/manage.py</string>
+        <string>run_sync_worker</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/opt/ies-attendance</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/opt/ies-attendance/backend/logs/launchd_worker.log</string>
+    <key>StandardErrorPath</key>
+    <string>/opt/ies-attendance/backend/logs/launchd_worker_err.log</string>
+</dict>
+</plist>
