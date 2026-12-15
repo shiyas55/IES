@@ -216,7 +216,7 @@ export default function Layout({
         </header>
 
         <main
-          className="flex-1 overflow-y-auto p-4 lg:p-6"
+          className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-6 pb-24 lg:pb-6"
           onTouchStart={(e) => {
             if (e.currentTarget.scrollTop === 0 && e.touches.length === 1) {
               setPullStartY(e.touches[0].clientY);
@@ -242,6 +242,50 @@ export default function Layout({
           )}
           <div className="max-w-[1600px] w-full mx-auto">{children}</div>
         </main>
+
+        {/* Native-Style Mobile Bottom Navigation Bar */}
+        <nav
+          aria-label="Mobile Navigation"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 px-1 pt-1 pb-[calc(0.35rem+env(safe-area-inset-bottom))] flex items-center justify-around shadow-[0_-2px_10px_rgba(15,23,42,0.06)]"
+        >
+          {[
+            { id: "dashboard", label: "Home", icon: LayoutDashboard },
+            { id: "daily", label: "Daily", icon: CalendarCheck },
+            { id: "teachers", label: "Teachers", icon: Users },
+            { id: "reports", label: "Reports", icon: FileSpreadsheet },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activePage === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => {
+                  onNavigate(tab.id);
+                  setSidebarOpen(false);
+                }}
+                className={`flex-1 flex flex-col items-center justify-center py-1 rounded-lg transition-colors ${
+                  active ? "text-blue-600" : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <Icon className={`w-5 h-5 ${active ? "stroke-[2.25]" : ""}`} />
+                <span className={`text-[10px] mt-0.5 leading-tight ${active ? "font-bold" : "font-medium"}`}>
+                  {tab.label}
+                </span>
+              </button>
+            );
+          })}
+          <button
+            onClick={() => setSidebarOpen((prev) => !prev)}
+            className={`flex-1 flex flex-col items-center justify-center py-1 rounded-lg transition-colors ${
+              !["dashboard", "daily", "teachers", "reports"].includes(activePage) || sidebarOpen
+                ? "text-blue-600"
+                : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <Menu className="w-5 h-5" />
+            <span className="text-[10px] mt-0.5 font-medium leading-tight">More</span>
+          </button>
+        </nav>
       </div>
     </div>
   );
