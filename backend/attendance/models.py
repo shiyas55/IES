@@ -11,10 +11,12 @@ class UserProfile(models.Model):
     ROLE_ADMIN = "ADMIN"
     ROLE_PRINCIPAL = "PRINCIPAL"
     ROLE_VIEWER = "VIEWER"
+    ROLE_REPORT_VIEWER = "REPORT_VIEWER"
     ROLE_CHOICES = [
         (ROLE_ADMIN, "Administrator"),
         (ROLE_PRINCIPAL, "Principal"),
         (ROLE_VIEWER, "Staff Viewer"),
+        (ROLE_REPORT_VIEWER, "Report Viewer (Reports & Download Only)"),
     ]
 
     user = models.OneToOneField(

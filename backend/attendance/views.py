@@ -46,7 +46,13 @@ from attendance.models import (
     WhatsAppConfig,
     WhatsAppDeliveryLog,
 )
-from attendance.permissions import IsAdminOrPrincipalReadOnly, IsAdminRole, get_user_role
+from attendance.permissions import (
+    IsAdminOrNonReportReadOnly,
+    IsAdminOrPrincipalReadOnly,
+    IsAdminRole,
+    IsNotReportViewer,
+    get_user_role,
+)
 from attendance.serializers import (
     AttendanceCorrectionSerializer,
     AttendancePolicySerializer,
@@ -71,12 +77,14 @@ from attendance.serializers import (
 )
 from attendance.services.cloud_sync_service import (
     check_internet_connectivity,
+    delete_user_account_from_supabase,
     enqueue_all_unsynced,
     enqueue_entities,
     is_supabase_target_available,
     process_sync_queue,
     reconcile_with_supabase,
     retry_failed_queue_items,
+    sync_user_account_to_supabase,
     test_local_db_connection,
     test_supabase_connection,
 )
@@ -322,7 +330,7 @@ def me_view(request):
 
 
 @api_view(["GET"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsNotReportViewer])
 def dashboard_view(request):
     latest_date = AttendanceRecord.objects.order_by("-attendance_date").values_list("attendance_date", flat=True).first()
     requested_date = _parse_date_param(request.query_params.get("date"))
@@ -494,7 +502,7 @@ class EmployeeViewSet(viewsets.ModelViewSet):
 
 
 @api_view(["GET"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsNotReportViewer])
 def employee_attendance_history(request, pk: int):
     try:
         emp = Employee.objects.select_related("department").get(pk=pk)
@@ -666,7 +674,7 @@ def attendance_override_view(request, pk: int):
 
 
 @api_view(["GET"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsNotReportViewer])
 def monthly_attendance_view(request):
     month_param = (request.query_params.get("month") or "").strip()
     if not month_param:
@@ -746,7 +754,7 @@ def monthly_attendance_view(request):
 
 
 @api_view(["GET"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsNotReportViewer])
 def raw_punches_view(request):
     qs = RawPunchLog.objects.select_related("employee", "employee__department", "device")
     target_date = _parse_date_param(request.query_params.get("date"))
@@ -880,13 +888,13 @@ def export_report_view(request):
 class HolidayViewSet(viewsets.ModelViewSet):
     queryset = Holiday.objects.all()
     serializer_class = HolidaySerializer
-    permission_classes = [IsAdminOrPrincipalReadOnly]
+    permission_classes = [IsAdminOrNonReportReadOnly]
 
 
 class LeaveRecordViewSet(viewsets.ModelViewSet):
     queryset = LeaveRecord.objects.select_related("employee", "employee__department").all()
     serializer_class = LeaveRecordSerializer
-    permission_classes = [IsAdminOrPrincipalReadOnly]
+    permission_classes = [IsAdminOrNonReportReadOnly]
 
     def perform_create(self, serializer):
         leave = serializer.save(approved_by=self.request.user)
@@ -900,7 +908,7 @@ class LeaveRecordViewSet(viewsets.ModelViewSet):
 
 
 @api_view(["GET", "PATCH"])
-@permission_classes([IsAdminOrPrincipalReadOnly])
+@permission_classes([IsAdminOrNonReportReadOnly])
 def policy_view(request):
     policy = AttendancePolicy.get_solo()
     if request.method == "GET":
@@ -1002,7 +1010,7 @@ def import_excel_view(request):
 
 
 @api_view(["GET"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsNotReportViewer])
 def devices_view(request):
     devices = Device.objects.all()
     shifts = Shift.objects.all()
@@ -1016,7 +1024,7 @@ def devices_view(request):
 
 
 @api_view(["GET", "PATCH"])
-@permission_classes([IsAdminOrPrincipalReadOnly])
+@permission_classes([IsAdminOrNonReportReadOnly])
 def whatsapp_config_view(request):
     cfg = WhatsAppConfig.get_solo()
     if request.method == "GET":
@@ -1035,7 +1043,7 @@ def whatsapp_config_view(request):
 
 
 @api_view(["GET"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsNotReportViewer])
 def whatsapp_preview_view(request):
     latest = AttendanceRecord.objects.order_by("-attendance_date").first()
     target_date = _parse_date_param(
@@ -1094,7 +1102,7 @@ def whatsapp_send_daily_view(request):
 
 
 @api_view(["GET"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsNotReportViewer])
 def whatsapp_logs_view(request):
     logs = WhatsAppDeliveryLog.objects.order_by("-sent_at")[:100]
     return Response(WhatsAppDeliveryLogSerializer(logs, many=True).data)
@@ -1117,7 +1125,7 @@ def users_view(request):
     username = (request.data.get("username") or "").strip()
     password = request.data.get("password") or ""
     email = (request.data.get("email") or "").strip()
-    role = (request.data.get("role") or UserProfile.ROLE_PRINCIPAL).upper()
+    role = (request.data.get("role") or UserProfile.ROLE_REPORT_VIEWER).upper()
     if not username or len(password) < 8:
         return Response(
             {"detail": "Username and a password of at least 8 characters are required."},
@@ -1128,8 +1136,14 @@ def users_view(request):
             {"detail": "Username already exists."},
             status=status.HTTP_400_BAD_REQUEST,
         )
-    if role not in {UserProfile.ROLE_ADMIN, UserProfile.ROLE_PRINCIPAL, UserProfile.ROLE_VIEWER}:
-        role = UserProfile.ROLE_VIEWER
+    allowed_roles = {
+        UserProfile.ROLE_ADMIN,
+        UserProfile.ROLE_PRINCIPAL,
+        UserProfile.ROLE_VIEWER,
+        UserProfile.ROLE_REPORT_VIEWER,
+    }
+    if role not in allowed_roles:
+        role = UserProfile.ROLE_REPORT_VIEWER
 
     user = User.objects.create_user(
         username=username,
@@ -1138,6 +1152,7 @@ def users_view(request):
         is_staff=(role == UserProfile.ROLE_ADMIN),
     )
     UserProfile.objects.create(user=user, role=role)
+    cloud_sync = sync_user_account_to_supabase(user, role)
     _record_audit(
         request,
         "CREATE_USER",
@@ -1145,7 +1160,70 @@ def users_view(request):
         str(user.id),
         f"Created user '{username}' with role {role}.",
     )
-    return Response(UserAccountSerializer(user).data, status=status.HTTP_201_CREATED)
+    data = UserAccountSerializer(user).data
+    data["cloud_synced"] = bool(cloud_sync.get("ok"))
+    return Response(data, status=status.HTTP_201_CREATED)
+
+
+@api_view(["PATCH", "DELETE"])
+@permission_classes([IsAdminRole])
+def user_detail_view(request, pk: int):
+    try:
+        target = User.objects.select_related("profile").get(pk=pk)
+    except User.DoesNotExist:
+        return Response({"detail": "User not found."}, status=status.HTTP_404_NOT_FOUND)
+
+    if target.pk == request.user.pk:
+        return Response(
+            {"detail": "You cannot modify or delete your own signed-in account."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if target.is_superuser:
+        return Response(
+            {"detail": "Superuser account cannot be modified or deleted here."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if request.method == "DELETE":
+        uname = target.username
+        target.delete()
+        delete_user_account_from_supabase(uname)
+        _record_audit(request, "DELETE_USER", "User", str(pk), f"Deleted user '{uname}'.")
+        return Response({"deleted": True, "username": uname})
+
+    profile, _ = UserProfile.objects.get_or_create(user=target)
+    if "is_active" in request.data:
+        target.is_active = bool(request.data.get("is_active"))
+    if "role" in request.data:
+        new_role = (request.data.get("role") or "").upper()
+        if new_role in {
+            UserProfile.ROLE_ADMIN,
+            UserProfile.ROLE_PRINCIPAL,
+            UserProfile.ROLE_VIEWER,
+            UserProfile.ROLE_REPORT_VIEWER,
+        }:
+            profile.role = new_role
+            target.is_staff = new_role == UserProfile.ROLE_ADMIN
+    if request.data.get("password"):
+        pwd = str(request.data.get("password"))
+        if len(pwd) < 8:
+            return Response(
+                {"detail": "Password must be at least 8 characters."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        target.set_password(pwd)
+
+    target.save()
+    profile.save()
+    sync_user_account_to_supabase(target, profile.role)
+    _record_audit(
+        request,
+        "UPDATE_USER",
+        "User",
+        str(target.id),
+        f"Updated user '{target.username}' (role={profile.role}, active={target.is_active}).",
+    )
+    return Response(UserAccountSerializer(target).data)
 
 
 # ---------------------------------------------------------------------------
@@ -1154,7 +1232,7 @@ def users_view(request):
 
 
 @api_view(["GET"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsNotReportViewer])
 def sync_monitor_view(request):
     policy = AttendancePolicy.get_solo()
     hb = ServiceHeartbeat.objects.filter(service_name="sync_worker").first()
@@ -1332,7 +1410,7 @@ def sync_diagnostic_logs_view(request):
 class AttendanceRuleVersionViewSet(viewsets.ModelViewSet):
     queryset = AttendanceRuleVersion.objects.select_related("department", "employee").all()
     serializer_class = AttendanceRuleVersionSerializer
-    permission_classes = [IsAdminOrPrincipalReadOnly]
+    permission_classes = [IsAdminOrNonReportReadOnly]
 
     def perform_create(self, serializer):
         rv = serializer.save(created_by=self.request.user)
@@ -1408,7 +1486,7 @@ def auto_checkout_run_view(request):
 
 
 @api_view(["GET"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsNotReportViewer])
 def import_template_view(request):
     itype = (request.query_params.get("type") or "EMPLOYEES").upper()
     if itype not in IMPORT_SCHEMAS:

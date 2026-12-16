@@ -52,5 +52,6 @@ urlpatterns = [
     path("whatsapp/logs/", views.whatsapp_logs_view, name="api-whatsapp-logs"),
     path("audit-logs/", views.audit_logs_view, name="api-audit-logs"),
     path("users/", views.users_view, name="api-users"),
+    path("users/<int:pk>/", views.user_detail_view, name="api-user-detail"),
     path("", include(router.urls)),
 ]

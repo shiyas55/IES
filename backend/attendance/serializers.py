@@ -387,7 +387,7 @@ class UserAccountSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ["id", "username", "email", "is_active", "role", "last_login"]
+        fields = ["id", "username", "email", "is_active", "is_superuser", "role", "last_login"]
 
 
 class AttendanceRuleVersionSerializer(serializers.ModelSerializer):

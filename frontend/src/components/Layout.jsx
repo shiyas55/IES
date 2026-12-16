@@ -54,6 +54,8 @@ export default function Layout({
   const [pullStartY, setPullStartY] = useState(null);
   const [pullActive, setPullActive] = useState(false);
 
+  const isReportOnly = user?.role === "REPORT_VIEWER";
+  const visibleNavItems = isReportOnly ? NAV_ITEMS.filter((n) => n.id === "reports") : NAV_ITEMS;
   const isConnected = syncStatus?.connected;
   const modeLabel =
     syncStatus?.mode === "LIVE_DB"
@@ -61,7 +63,7 @@ export default function Layout({
       : syncStatus?.mode === "CLOUD_SYNC"
       ? "CLOUD SYNC"
       : "IMPORT MODE";
-  const activeNav = NAV_ITEMS.find((n) => n.id === activePage);
+  const activeNav = visibleNavItems.find((n) => n.id === activePage) || visibleNavItems[0];
 
   return (
     <div className="h-screen overflow-hidden flex bg-slate-50 text-slate-900">
@@ -101,7 +103,7 @@ export default function Layout({
         </div>
 
         <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-0.5">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const active = activePage === item.id;
             return (
@@ -248,43 +250,67 @@ export default function Layout({
           aria-label="Mobile Navigation"
           className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 px-1 pt-1 pb-[calc(0.35rem+env(safe-area-inset-bottom))] flex items-center justify-around shadow-[0_-2px_10px_rgba(15,23,42,0.06)]"
         >
-          {[
-            { id: "dashboard", label: "Home", icon: LayoutDashboard },
-            { id: "daily", label: "Daily", icon: CalendarCheck },
-            { id: "teachers", label: "Teachers", icon: Users },
-            { id: "reports", label: "Reports", icon: FileSpreadsheet },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const active = activePage === tab.id;
-            return (
+          {isReportOnly ? (
+            <>
               <button
-                key={tab.id}
                 onClick={() => {
-                  onNavigate(tab.id);
+                  onNavigate("reports");
                   setSidebarOpen(false);
                 }}
+                className="flex-1 flex flex-col items-center justify-center py-1 rounded-lg text-blue-600"
+              >
+                <FileSpreadsheet className="w-5 h-5 stroke-[2.25]" />
+                <span className="text-[10px] mt-0.5 leading-tight font-bold">Reports</span>
+              </button>
+              <button
+                onClick={onLogout}
+                className="flex-1 flex flex-col items-center justify-center py-1 rounded-lg text-slate-600 hover:text-red-600"
+              >
+                <LogOut className="w-5 h-5" />
+                <span className="text-[10px] mt-0.5 leading-tight font-medium">Sign Out</span>
+              </button>
+            </>
+          ) : (
+            <>
+              {[
+                { id: "dashboard", label: "Home", icon: LayoutDashboard },
+                { id: "daily", label: "Daily", icon: CalendarCheck },
+                { id: "teachers", label: "Teachers", icon: Users },
+                { id: "reports", label: "Reports", icon: FileSpreadsheet },
+              ].map((tab) => {
+                const Icon = tab.icon;
+                const active = activePage === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => {
+                      onNavigate(tab.id);
+                      setSidebarOpen(false);
+                    }}
+                    className={`flex-1 flex flex-col items-center justify-center py-1 rounded-lg transition-colors ${
+                      active ? "text-blue-600" : "text-slate-500 hover:text-slate-800"
+                    }`}
+                  >
+                    <Icon className={`w-5 h-5 ${active ? "stroke-[2.25]" : ""}`} />
+                    <span className={`text-[10px] mt-0.5 leading-tight ${active ? "font-bold" : "font-medium"}`}>
+                      {tab.label}
+                    </span>
+                  </button>
+                );
+              })}
+              <button
+                onClick={() => setSidebarOpen((prev) => !prev)}
                 className={`flex-1 flex flex-col items-center justify-center py-1 rounded-lg transition-colors ${
-                  active ? "text-blue-600" : "text-slate-500 hover:text-slate-800"
+                  !["dashboard", "daily", "teachers", "reports"].includes(activePage) || sidebarOpen
+                    ? "text-blue-600"
+                    : "text-slate-500 hover:text-slate-800"
                 }`}
               >
-                <Icon className={`w-5 h-5 ${active ? "stroke-[2.25]" : ""}`} />
-                <span className={`text-[10px] mt-0.5 leading-tight ${active ? "font-bold" : "font-medium"}`}>
-                  {tab.label}
-                </span>
+                <Menu className="w-5 h-5" />
+                <span className="text-[10px] mt-0.5 font-medium leading-tight">More</span>
               </button>
-            );
-          })}
-          <button
-            onClick={() => setSidebarOpen((prev) => !prev)}
-            className={`flex-1 flex flex-col items-center justify-center py-1 rounded-lg transition-colors ${
-              !["dashboard", "daily", "teachers", "reports"].includes(activePage) || sidebarOpen
-                ? "text-blue-600"
-                : "text-slate-500 hover:text-slate-800"
-            }`}
-          >
-            <Menu className="w-5 h-5" />
-            <span className="text-[10px] mt-0.5 font-medium leading-tight">More</span>
-          </button>
+            </>
+          )}
         </nav>
       </div>
     </div>

@@ -962,3 +962,61 @@ def reconcile_with_supabase(
         "queued_attendance": queued_att,
         "queued_raw_punches": queued_punches,
     }
+
+
+def sync_user_account_to_supabase(user, role: str) -> dict:
+    """Mirror a local Django User + UserProfile directly to Supabase Postgres when configured."""
+    if not is_supabase_target_available():
+        return {"ok": True, "skipped": True}
+    from django.contrib.auth import get_user_model
+    from attendance.models import UserProfile
+
+    UserModel = get_user_model()
+    alias = "supabase"
+    try:
+        with transaction.atomic(using=alias):
+            remote_user, created = UserModel.objects.using(alias).get_or_create(
+                username=user.username,
+                defaults={
+                    "email": user.email or "",
+                    "password": user.password,
+                    "is_active": user.is_active,
+                    "is_staff": user.is_staff,
+                    "is_superuser": user.is_superuser,
+                    "first_name": user.first_name or "",
+                    "last_name": user.last_name or "",
+                },
+            )
+            if not created:
+                remote_user.email = user.email or ""
+                remote_user.password = user.password
+                remote_user.is_active = user.is_active
+                remote_user.is_staff = user.is_staff
+                remote_user.is_superuser = user.is_superuser
+                remote_user.save(
+                    using=alias,
+                    update_fields=["email", "password", "is_active", "is_staff", "is_superuser"],
+                )
+            UserProfile.objects.using(alias).update_or_create(
+                user=remote_user,
+                defaults={"role": role},
+            )
+        return {"ok": True, "username": user.username, "role": role}
+    except Exception as exc:
+        logger.warning("Failed to mirror user '%s' to Supabase: %s", user.username, exc)
+        return {"ok": False, "error": str(exc)}
+
+
+def delete_user_account_from_supabase(username: str) -> dict:
+    """Remove a deleted user account from Supabase Postgres when configured."""
+    if not is_supabase_target_available():
+        return {"ok": True, "skipped": True}
+    from django.contrib.auth import get_user_model
+
+    UserModel = get_user_model()
+    try:
+        UserModel.objects.using("supabase").filter(username=username, is_superuser=False).delete()
+        return {"ok": True}
+    except Exception as exc:
+        logger.warning("Failed to delete user '%s' from Supabase: %s", username, exc)
+        return {"ok": False, "error": str(exc)}

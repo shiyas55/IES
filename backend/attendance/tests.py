@@ -337,6 +337,48 @@ class SecurityAndWhatsAppTests(TestCase):
         self.assertTrue(self.rec.is_admin_overridden)
         self.assertTrue(AuditLog.objects.filter(action="ATTENDANCE_OVERRIDE").exists())
 
+        # Admin creates a REPORT_VIEWER user (Reports & Download only)
+        with patch("attendance.views.sync_user_account_to_supabase", return_value={"ok": True, "skipped": True}):
+            create_resp = self.client.post(
+                "/api/users/",
+                {"username": "report_only", "password": "StrongPass123!", "role": UserProfile.ROLE_REPORT_VIEWER},
+                format="json",
+            )
+        self.assertEqual(create_resp.status_code, 201)
+        self.assertEqual(create_resp.json()["role"], UserProfile.ROLE_REPORT_VIEWER)
+        rep_user = User.objects.get(username="report_only")
+
+        self.client.force_authenticate(user=rep_user)
+        # Allowed: reports preview, export download, filters, sync status
+        self.assertEqual(self.client.get("/api/attendance/").status_code, 200)
+        self.assertEqual(self.client.get("/api/reports/export/?format=pdf&report_type=daily").status_code, 200)
+        self.assertEqual(self.client.get("/api/departments/").status_code, 200)
+        self.assertEqual(self.client.get("/api/employees/").status_code, 200)
+        # Blocked: dashboard, monthly, settings, devices, sync monitor, users, import wizard
+        for blocked_url in [
+            "/api/dashboard/",
+            "/api/attendance/monthly/",
+            "/api/policy/",
+            "/api/holidays/",
+            "/api/devices/",
+            "/api/sync/monitor/",
+            "/api/whatsapp/preview/",
+            "/api/users/",
+        ]:
+            self.assertEqual(self.client.get(blocked_url).status_code, 403, f"{blocked_url} should be 403")
+        self.assertEqual(self.client.post("/api/import/preview/").status_code, 403)
+
+        # Admin can disable & delete the non-superuser report user
+        self.client.force_authenticate(user=self.admin)
+        with patch("attendance.views.sync_user_account_to_supabase", return_value={"ok": True}):
+            patch_resp = self.client.patch(f"/api/users/{rep_user.id}/", {"is_active": False}, format="json")
+        self.assertEqual(patch_resp.status_code, 200)
+        self.assertFalse(patch_resp.json()["is_active"])
+        with patch("attendance.views.delete_user_account_from_supabase", return_value={"ok": True}):
+            del_resp = self.client.delete(f"/api/users/{rep_user.id}/")
+        self.assertEqual(del_resp.status_code, 200)
+        self.assertFalse(User.objects.filter(pk=rep_user.id).exists())
+
     def test_whatsapp_disabled_by_default_and_mocked_send(self):
         cfg = WhatsAppConfig.get_solo()
         self.assertFalse(cfg.enabled)

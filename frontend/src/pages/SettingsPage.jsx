@@ -14,7 +14,7 @@ export default function SettingsPage({ userRole }) {
 
   const [holidayForm, setHolidayForm] = useState({ holiday_date: "", name: "", holiday_type: "Public Holiday" });
   const [leaveForm, setLeaveForm] = useState({ employee: "", leave_date: "", leave_type: "CL", reason: "" });
-  const [userForm, setUserForm] = useState({ username: "", email: "", password: "", role: "PRINCIPAL" });
+  const [userForm, setUserForm] = useState({ username: "", email: "", password: "", role: "REPORT_VIEWER" });
   const [ruleForm, setRuleForm] = useState({
     name: "",
     department: "",
@@ -104,8 +104,35 @@ export default function SettingsPage({ userRole }) {
   const createUser = async (e) => {
     e.preventDefault();
     try {
-      await apiRequest("/users/", { method: "POST", body: JSON.stringify(userForm) });
-      setUserForm({ username: "", email: "", password: "", role: "PRINCIPAL" });
+      const created = await apiRequest("/users/", { method: "POST", body: JSON.stringify(userForm) });
+      setUserForm({ username: "", email: "", password: "", role: "REPORT_VIEWER" });
+      setBanner(
+        created.cloud_synced
+          ? `Created user '${created.username}' (${created.role}) and synced to cloud.`
+          : `Created user '${created.username}' (${created.role}).`
+      );
+      loadAll();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const toggleUserActive = async (u) => {
+    try {
+      await apiRequest(`/users/${u.id}/`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_active: !u.is_active }),
+      });
+      loadAll();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const deleteUser = async (u) => {
+    if (!window.confirm(`Remove portal user '${u.username}'?`)) return;
+    try {
+      await apiRequest(`/users/${u.id}/`, { method: "DELETE" });
       loadAll();
     } catch (err) {
       alert(err.message);
@@ -818,9 +845,10 @@ export default function SettingsPage({ userRole }) {
                 onChange={(e) => setUserForm({ ...userForm, role: e.target.value })}
                 className="px-2.5 py-1.5 rounded border border-slate-300"
               >
-                <option value="PRINCIPAL">Principal (View + Reports)</option>
-                <option value="ADMIN">Administrator (Full)</option>
-                <option value="VIEWER">Staff Viewer (Read-only)</option>
+                <option value="REPORT_VIEWER">Report Viewer (Reports & Download Only)</option>
+                <option value="PRINCIPAL">Principal (View All + Reports)</option>
+                <option value="VIEWER">Staff Viewer (Read-only All)</option>
+                <option value="ADMIN">Administrator (Full Access)</option>
               </select>
               <input
                 type="password"
@@ -835,11 +863,42 @@ export default function SettingsPage({ userRole }) {
                 Create User
               </button>
             </form>
+            <p className="text-[11px] text-slate-500">
+              <b>Report Viewer</b> users only see Attendance Reports and PDF/Excel/CSV Downloads (no Settings or other tabs).
+            </p>
             <div className="divide-y divide-slate-100 text-xs">
               {users.map((u) => (
-                <div key={u.id} className="py-2 flex items-center justify-between">
-                  <span><b>{u.username}</b> ({u.role})</span>
-                  <span className="text-slate-400">{u.is_active ? "Active" : "Disabled"}</span>
+                <div key={u.id} className="py-2 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="font-semibold text-slate-800">{u.username}</span>{" "}
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
+                      {u.role === "REPORT_VIEWER" ? "Reports Only" : u.role}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className={u.is_active ? "text-emerald-700 font-medium" : "text-slate-400"}>
+                      {u.is_active ? "Active" : "Disabled"}
+                    </span>
+                    {!u.is_superuser && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => toggleUserActive(u)}
+                          className="px-2 py-0.5 rounded border border-slate-200 hover:bg-slate-50 text-[11px]"
+                        >
+                          {u.is_active ? "Disable" : "Enable"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteUser(u)}
+                          className="text-red-600 hover:text-red-800 p-0.5"
+                          title="Remove user"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

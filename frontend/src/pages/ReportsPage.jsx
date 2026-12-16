@@ -23,7 +23,7 @@ const IMPORT_TYPES = [
   { id: "LEAVES", label: "Leave Records" },
 ];
 
-export default function ReportsPage({ selectedDate }) {
+export default function ReportsPage({ selectedDate, userRole }) {
   const todayIso = new Date().toLocaleDateString("en-CA");
   const [reportType, setReportType] = useState("daily");
   const [startDate, setStartDate] = useState(selectedDate || todayIso);
@@ -269,7 +269,8 @@ export default function ReportsPage({ selectedDate }) {
         </div>
       </div>
 
-      {/* Excel Import Wizard */}
+      {/* Excel Import Wizard (Admin Only) */}
+      {userRole === "ADMIN" && (
       <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -388,6 +389,7 @@ export default function ReportsPage({ selectedDate }) {
           </div>
         )}
       </div>
+      )}
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="overflow-x-auto max-h-[500px]">

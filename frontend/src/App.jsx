@@ -17,7 +17,9 @@ import SettingsPage from "./pages/SettingsPage";
 export default function App() {
   const [user, setUser] = useState(() => (getStoredToken() ? getStoredUser() : null));
   const [authChecking, setAuthChecking] = useState(() => Boolean(getStoredToken() && !getStoredUser()));
-  const [activePage, setActivePage] = useState("dashboard");
+  const [activePage, setActivePage] = useState(() =>
+    getStoredToken() && getStoredUser()?.role === "REPORT_VIEWER" ? "reports" : "dashboard"
+  );
   const [selectedDate, setSelectedDate] = useState("");
   const [deptFilter, setDeptFilter] = useState("");
   const [syncStatus, setSyncStatus] = useState(null);
@@ -99,6 +101,9 @@ export default function App() {
       .then((u) => {
         setUser(u);
         setStoredUser(u);
+        if (u?.role === "REPORT_VIEWER") {
+          setActivePage("reports");
+        }
       })
       .catch(() => {
         // Keep persistent token across offline/timeout; 401 handler inside apiRequest clears invalid tokens
@@ -116,6 +121,7 @@ export default function App() {
   const handleLoginSuccess = (u) => {
     setUser(u);
     setStoredUser(u);
+    setActivePage(u?.role === "REPORT_VIEWER" ? "reports" : "dashboard");
   };
 
   const handleLogout = async () => {
@@ -161,7 +167,12 @@ export default function App() {
     return <LoginPage onLoginSuccess={handleLoginSuccess} />;
   }
 
+  const isReportOnly = user?.role === "REPORT_VIEWER";
+
   const renderPage = () => {
+    if (isReportOnly) {
+      return <ReportsPage selectedDate={selectedDate} userRole={user.role} />;
+    }
     switch (activePage) {
       case "dashboard":
         return (
@@ -205,7 +216,7 @@ export default function App() {
       case "monthly":
         return <MonthlyAttendancePage />;
       case "reports":
-        return <ReportsPage selectedDate={selectedDate} />;
+        return <ReportsPage selectedDate={selectedDate} userRole={user.role} />;
       case "whatsapp":
         return <WhatsAppPage selectedDate={selectedDate} userRole={user.role} />;
       case "devices":
@@ -235,8 +246,12 @@ export default function App() {
 
   return (
     <Layout
-      activePage={activePage}
+      activePage={isReportOnly ? "reports" : activePage}
       onNavigate={(page) => {
+        if (isReportOnly) {
+          setActivePage("reports");
+          return;
+        }
         if (page !== "daily") setDeptFilter("");
         setActivePage(page);
       }}
