@@ -915,7 +915,14 @@ def policy_view(request):
 
     recalculated = 0
     if request.data.get("recalculate"):
-        recalculated = recalculate_records_for_policy(policy)
+        res = apply_recalculation(
+            policy=policy,
+            include_overridden=False,
+            actor=request.user,
+            reason="Policy update recalculation",
+        )
+        recalculated = res["updated_count"]
+        enqueue_entities("ATTENDANCE_RECORD", res.get("updated_record_ids", []))
 
     _record_audit(
         request,

@@ -431,7 +431,24 @@ class DeterministicRulesAndSyncRegressionTests(TestCase):
         self.assertEqual(IgnoredPunchLog.objects.count(), 3)
 
     def test_late_arrival_keeps_present_and_afternoon_checkin(self):
-        """Scenarios 5 & 6: 08:35 is P + LATE 5m; 12:15 first punch is check-in (never checkout)."""
+        """Scenarios 5 & 6: After 08:30 is P + LATE (0m grace); 12:15 first punch is check-in (never checkout)."""
+        d0 = date(2026, 12, 10)
+        rec0 = AttendanceRecord.objects.create(
+            employee=self.emp, attendance_date=d0, department=self.dept
+        )
+        apply_policy_to_record(rec0, self.policy, raw_times=[self._raw(d0, 8, 30, 33), self._raw(d0, 14, 0)])
+        self.assertFalse(rec0.is_late)
+        self.assertEqual(rec0.school_late_minutes, 0)
+
+        rec0_late = AttendanceRecord(employee=self.emp, attendance_date=date(2026, 12, 9), department=self.dept)
+        apply_policy_to_record(
+            rec0_late,
+            self.policy,
+            raw_times=[self._raw(date(2026, 12, 9), 8, 31, 0), self._raw(date(2026, 12, 9), 14, 0)],
+        )
+        self.assertTrue(rec0_late.is_late)
+        self.assertEqual(rec0_late.school_late_minutes, 1)
+
         d1 = date(2026, 12, 11)
         rec1 = AttendanceRecord.objects.create(
             employee=self.emp, attendance_date=d1, department=self.dept

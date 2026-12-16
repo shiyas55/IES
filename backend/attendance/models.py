@@ -289,7 +289,7 @@ class AttendancePolicy(models.Model):
     school_start_time = models.CharField(max_length=10, default="08:30")
     school_end_time = models.CharField(max_length=10, default="14:00")
     working_hours_minutes = models.IntegerField(default=330)
-    grace_late_minutes = models.IntegerField(default=10)
+    grace_late_minutes = models.IntegerField(default=0)
     grace_early_minutes = models.IntegerField(default=15)
     half_day_threshold_minutes = models.IntegerField(default=180)
     absent_threshold_minutes = models.IntegerField(default=60)

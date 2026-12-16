@@ -46,7 +46,7 @@ class EffectiveRules:
     duplicate_protection_minutes: int = 30
     checkin_debounce_minutes: int = 30
     checkout_debounce_minutes: int = 30
-    grace_late_minutes: int = 10
+    grace_late_minutes: int = 0
     grace_early_minutes: int = 15
     checkout_policy: str = "LATEST_PUNCH"
     half_day_policy: str = "MIN_HOURS"
