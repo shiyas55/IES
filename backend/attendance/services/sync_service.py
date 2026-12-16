@@ -330,7 +330,14 @@ def sync_from_smartoffice(
             if default_dept is None:
                 default_dept = Department.objects.create(name="Teaching", short_name="Teaching")
 
-            for row in snap.employees:
+            # Process inactive/deleted records first so recycled numeric codes are freed before active rows.
+            ordered_emp_rows = sorted(
+                snap.employees,
+                key=lambda r: (1 if _int_val(r.get("RecordStatus"), 0) == 1 else 0, _int_val(r.get("EmployeeId"))),
+            )
+            changed_emp_ids: list[int] = []
+
+            for row in ordered_emp_rows:
                 src_emp_id = _int_val(row.get("EmployeeId"))
                 rec_status = _int_val(row.get("RecordStatus"), 0)
                 emp_code = str(row.get("EmployeeCode") or src_emp_id).strip()
@@ -340,22 +347,47 @@ def sync_from_smartoffice(
                 if doj_val and doj_val.year <= 1900:
                     doj_val = None
 
-                # Preserve soft-deleted mapping for historical AttendanceLogs, marked inactive.
-                emp, _ = Employee.objects.update_or_create(
-                    employee_code=emp_code,
-                    defaults={
-                        "source_employee_id": src_emp_id,
-                        "device_code": dev_code,
-                        "full_name": (row.get("EmployeeName") or emp_code).strip()[:150],
-                        "department": dept,
-                        "designation": (row.get("Designation") or "").strip()[:100],
-                        "employment_type": (row.get("EmployementType") or "").strip()[:100],
-                        "gender": (row.get("Gender") or "").strip()[:32],
-                        "date_of_joining": doj_val,
-                        "status": (row.get("Status") or "Working").strip()[:50],
-                        "is_active": rec_status == 1,
-                    },
-                )
+                emp = Employee.objects.filter(source_employee_id=src_emp_id).first()
+                if emp is None:
+                    emp = Employee.objects.filter(employee_code=emp_code, source_employee_id__isnull=True).first()
+                if emp is None and rec_status == 1:
+                    emp = Employee.objects.filter(employee_code=emp_code).first()
+
+                target_code = emp_code[:50]
+                conflict_qs = Employee.objects.filter(employee_code=target_code)
+                if emp is not None:
+                    conflict_qs = conflict_qs.exclude(pk=emp.pk)
+                if conflict_qs.exists():
+                    target_code = f"{emp_code}_id{src_emp_id}"[:50]
+
+                defaults_emp = {
+                    "source_employee_id": src_emp_id,
+                    "employee_code": target_code,
+                    "device_code": dev_code[:50],
+                    "full_name": (row.get("EmployeeName") or emp_code).strip()[:150],
+                    "department": dept,
+                    "designation": (row.get("Designation") or "").strip()[:100],
+                    "employment_type": (row.get("EmployementType") or "").strip()[:100],
+                    "gender": (row.get("Gender") or "").strip()[:32],
+                    "date_of_joining": doj_val,
+                    "status": (row.get("Status") or "Working").strip()[:50],
+                    "is_active": rec_status == 1,
+                }
+                if emp is not None:
+                    dirty = any(
+                        getattr(emp, k) != v
+                        for k, v in defaults_emp.items()
+                        if k != "department"
+                    ) or emp.department_id != dept.id
+                    if dirty:
+                        for k, v in defaults_emp.items():
+                            setattr(emp, k, v)
+                        emp.save()
+                        changed_emp_ids.append(emp.id)
+                else:
+                    emp = Employee.objects.create(**defaults_emp)
+                    changed_emp_ids.append(emp.id)
+
                 emp_by_source_id[src_emp_id] = emp
                 if rec_status == 1 and dev_code:
                     emp_by_device_code[dev_code] = emp
@@ -607,6 +639,8 @@ def sync_from_smartoffice(
         sync_log.raw_punches_imported = raw_inserted
         sync_log.failed_count = failed_count
         sync_log.status = SyncLog.STATUS_PARTIAL if failed_count else SyncLog.STATUS_SUCCESS
+        if changed_emp_ids:
+            enqueue_entities("EMPLOYEE", changed_emp_ids)
         if raw_inserted or created_count or updated_count:
             enqueue_all_unsynced(limit_per_type=2000)
         sync_log.details_json = {

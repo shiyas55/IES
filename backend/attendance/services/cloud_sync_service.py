@@ -327,7 +327,11 @@ def _upsert_batch_for_type(
 
     if entity_type == "EMPLOYEE":
         dmap = mapper.dept_map()
-        for emp in Employee.objects.select_related("department").filter(id__in=int_pks):
+        emp_list = sorted(
+            Employee.objects.select_related("department").filter(id__in=int_pks),
+            key=lambda e: (1 if e.is_active else 0, e.id),
+        )
+        for emp in emp_list:
             dept_id = dmap.get(emp.department.name.lower())
             if dept_id is None:
                 remote_dept, _ = Department.objects.using(alias).get_or_create(
@@ -336,24 +340,37 @@ def _upsert_batch_for_type(
                 )
                 dept_id = remote_dept.id
                 dmap[emp.department.name.lower()] = dept_id
-            Employee.objects.using(alias).update_or_create(
-                employee_code=emp.employee_code,
-                defaults={
-                    "source_employee_id": emp.source_employee_id,
-                    "device_code": emp.device_code,
-                    "full_name": emp.full_name,
-                    "department_id": dept_id,
-                    "designation": emp.designation,
-                    "employment_type": emp.employment_type,
-                    "gender": emp.gender,
-                    "date_of_joining": emp.date_of_joining,
-                    "status": emp.status,
-                    "is_active": emp.is_active,
-                    "phone_number": emp.phone_number,
-                    "email": emp.email,
-                    "rule_overrides_json": emp.rule_overrides_json,
-                },
-            )
+            remote_emp = None
+            if emp.source_employee_id is not None:
+                remote_emp = Employee.objects.using(alias).filter(
+                    source_employee_id=emp.source_employee_id
+                ).first()
+            if remote_emp is None:
+                remote_emp = Employee.objects.using(alias).filter(
+                    employee_code=emp.employee_code
+                ).first()
+            vals = {
+                "employee_code": emp.employee_code,
+                "source_employee_id": emp.source_employee_id,
+                "device_code": emp.device_code,
+                "full_name": emp.full_name,
+                "department_id": dept_id,
+                "designation": emp.designation,
+                "employment_type": emp.employment_type,
+                "gender": emp.gender,
+                "date_of_joining": emp.date_of_joining,
+                "status": emp.status,
+                "is_active": emp.is_active,
+                "phone_number": emp.phone_number,
+                "email": emp.email,
+                "rule_overrides_json": emp.rule_overrides_json,
+            }
+            if remote_emp is not None:
+                for k, v in vals.items():
+                    setattr(remote_emp, k, v)
+                remote_emp.save(using=alias)
+            else:
+                Employee.objects.using(alias).create(**vals)
         mapper._emps = None
         mapper._emp_by_local_id.clear()
         return
