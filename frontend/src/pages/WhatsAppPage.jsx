@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Calendar, CheckCircle2, MessageSquare, Plus, QrCode, RefreshCw, Send, Trash2, Unplug, Users } from "lucide-react";
+import { Calendar, CheckCircle2, MessageSquare, Pencil, Phone, Plus, QrCode, RefreshCw, Send, Trash2, Unplug, Users } from "lucide-react";
 import { apiRequest } from "../api/client";
 
 const WEEK_DAYS = ["Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday"];
@@ -24,6 +24,26 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
   const [saving, setSaving] = useState(false);
   const [sending, setSending] = useState(false);
   const [msgBanner, setMsgBanner] = useState("");
+  const [editingEmpId, setEditingEmpId] = useState(null);
+  const [empPhoneDraft, setEmpPhoneDraft] = useState("");
+  const [savingEmpPhone, setSavingEmpPhone] = useState(false);
+
+  const saveEmployeePhone = async (emp) => {
+    setSavingEmpPhone(true);
+    try {
+      const updated = await apiRequest(`/employees/${emp.id}/`, {
+        method: "PATCH",
+        body: JSON.stringify({ phone_number: empPhoneDraft.trim() }),
+      });
+      setEmployees((prev) => prev.map((x) => (x.id === emp.id ? { ...x, phone_number: updated.phone_number } : x)));
+      setEditingEmpId(null);
+      setMsgBanner(`Saved WhatsApp number for ${emp.full_name}.`);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSavingEmpPhone(false);
+    }
+  };
 
   const loadBridge = () => {
     apiRequest("/whatsapp/bridge/status/")
@@ -490,15 +510,22 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
                   onChange={(e) => {
                     const emp = teachersWithPhone.find((x) => String(x.id) === e.target.value);
                     if (emp) {
-                      setNewName(emp.full_name);
-                      setNewPhone(emp.phone_number);
-                      setNewRole("Teacher");
+                      const exists = recipients.some((r) => String(r.phone || "").trim() === String(emp.phone_number).trim());
+                      if (!exists) {
+                        setCfg({
+                          ...cfg,
+                          recipients_json: [
+                            ...recipients,
+                            { name: emp.full_name, role: "Teacher", phone: emp.phone_number, active: true },
+                          ],
+                        });
+                      }
                     }
                     e.target.value = "";
                   }}
                   className="px-2 py-1 rounded border border-slate-300 text-[11px]"
                 >
-                  <option value="">+ Quick-fill from Teachers ({teachersWithPhone.length})</option>
+                  <option value="">+ Add Teacher to Recipients ({teachersWithPhone.length})</option>
                   {teachersWithPhone.map((emp) => (
                     <option key={emp.id} value={emp.id}>
                       {emp.full_name} ({emp.phone_number})
@@ -679,6 +706,72 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
               {logs.length === 0 && (
                 <div className="p-6 text-center text-slate-400">No WhatsApp deliveries logged yet.</div>
               )}
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Phone className="w-4 h-4 text-emerald-600" /> Teacher WhatsApp Numbers ({teachersWithPhone.length}/{employees.length})
+              </h4>
+              <span className="text-[11px] text-slate-500">10-digit Indian numbers auto-add +91</span>
+            </div>
+            <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 text-xs">
+              {employees.map((emp) => (
+                <div key={emp.id} className="px-4 py-2 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-800 truncate">
+                      {emp.employee_code} · {emp.full_name}
+                    </div>
+                    <div className="text-[11px] text-slate-500">{emp.department_name}</div>
+                  </div>
+                  {editingEmpId === emp.id ? (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <input
+                        type="text"
+                        value={empPhoneDraft}
+                        onChange={(e) => setEmpPhoneDraft(e.target.value)}
+                        placeholder="9496XXXXXX"
+                        className="w-28 px-2 py-1 rounded border border-slate-300 text-xs font-mono"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingEmpPhone}
+                        onClick={() => saveEmployeePhone(emp)}
+                        className="px-2 py-1 rounded bg-blue-600 text-white text-[11px] font-semibold"
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingEmpId(null)}
+                        className="px-1.5 py-1 rounded border border-slate-200 text-[11px]"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className={`font-mono ${emp.phone_number ? "text-emerald-700 font-semibold" : "text-slate-400"}`}>
+                        {emp.phone_number || "Not set"}
+                      </span>
+                      {userRole === "ADMIN" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingEmpId(emp.id);
+                            setEmpPhoneDraft(emp.phone_number || "");
+                          }}
+                          className="p-1 rounded hover:bg-slate-100 text-slate-500"
+                          title="Add or edit WhatsApp number"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
             </div>
           </div>
         </div>
