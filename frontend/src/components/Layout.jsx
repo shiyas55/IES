@@ -54,6 +54,7 @@ export const ATTENDANCE_NAV_ITEMS = [
 export const STUDENTS_NAV_ITEMS = [
   { id: "students_directory", label: "Student Directory", icon: GraduationCap, portal: "students", path: "/students" },
   { id: "student_attendance", label: "Student Attendance", icon: CalendarCheck, portal: "students", path: "/student-attendance" },
+  { id: "students_settings", label: "Settings", icon: Settings, portal: "students", path: "/students/settings" },
 ];
 
 export const STORE_NAV_ITEMS = [

@@ -370,6 +370,8 @@ export default function App() {
         );
       case "student_attendance":
         return <StudentAttendancePage userRole={user.role} />;
+      case "students_settings":
+        return <SettingsPage userRole={user.role} studentMode />;
 
       // School Store & Billing Portal
       case "store_dashboard":

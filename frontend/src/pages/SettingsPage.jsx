@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Calendar, Plus, RefreshCw, Shield, Trash2 } from "lucide-react";
 import { apiRequest } from "../api/client";
 
-export default function SettingsPage({ userRole }) {
+export default function SettingsPage({ userRole, studentMode = false }) {
   const [policy, setPolicy] = useState(null);
   const [holidays, setHolidays] = useState([]);
   const [leaves, setLeaves] = useState([]);
@@ -267,7 +267,7 @@ export default function SettingsPage({ userRole }) {
     }
   };
 
-  if (!policy) {
+  if (!studentMode && !policy) {
     return (
       <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-500">
         Loading settings...
@@ -283,8 +283,16 @@ export default function SettingsPage({ userRole }) {
         </div>
       )}
 
-      {/* 6-Section Configurable Policy */}
-      <form onSubmit={(e) => savePolicy(e, false)} className="space-y-4">
+      {studentMode && userRole !== "ADMIN" && (
+        <div className="bg-white rounded-xl border border-slate-200 p-6 text-sm text-slate-600">
+          Only Administrators can create or edit Class Teacher logins and portal user roles.
+        </div>
+      )}
+
+      {!studentMode && policy && (
+        <>
+          {/* 6-Section Configurable Policy */}
+          <form onSubmit={(e) => savePolicy(e, false)} className="space-y-4">
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
           {/* 1. School Hours */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
@@ -951,6 +959,8 @@ export default function SettingsPage({ userRole }) {
           </div>
         </div>
       </div>
+        </>
+      )}
 
       {/* Users & Audit Logs (Admin Only) */}
       {userRole === "ADMIN" && (
