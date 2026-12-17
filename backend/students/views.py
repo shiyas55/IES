@@ -686,6 +686,36 @@ def student_attendance_list_view(request):
     return Response({"date": target_date.isoformat(), "rows": rows})
 
 
+def _build_student_absent_whatsapp_message(stu: Student, target_date: date) -> str:
+    cls_label = f"{stu.current_class.name if stu.current_class else ''} {stu.division.name if stu.division else ''}".strip()
+    return (
+        f"Dear Parent,\n\n"
+        f"Student Absence Alert:\n"
+        f"Student: {stu.full_name}\n"
+        f"Admission No: {stu.admission_number}\n"
+        f"Class: {cls_label}\n"
+        f"Date: {target_date.strftime('%d/%m/%Y')}\n"
+        f"Status: ABSENT\n\n"
+        f"Please inform the class teacher if on leave.\n"
+        f"Irshad English School, Melattur"
+    )
+
+
+def _student_wa_phone(stu: Student) -> tuple[str, str]:
+    g = getattr(stu, "guardian", None)
+    raw = (stu.whatsapp_number or (g.primary_mobile() if g else "")).strip()
+    return raw, normalize_whatsapp_phone(raw)
+
+
+def _try_sync_student_attendance_cloud(days_back: int = 2) -> dict:
+    try:
+        from attendance.services.cloud_sync_service import sync_student_attendance_bidirectional
+
+        return sync_student_attendance_bidirectional(days_back=days_back)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 @api_view(["POST"])
 @permission_classes([CanMarkStudentAttendance])
 def mark_student_attendance_view(request):
@@ -702,7 +732,7 @@ def mark_student_attendance_view(request):
         return Response({"detail": "Teachers can only mark today's attendance (past/future dates are locked)."}, status=403)
 
     entries = request.data.get("entries") or []
-    queue_absent_whatsapp = bool(request.data.get("queue_absent_whatsapp", True))
+    queue_absent_whatsapp = bool(request.data.get("queue_absent_whatsapp", False))
     if not entries:
         return Response({"detail": "Attendance entries are required."}, status=400)
 
@@ -747,24 +777,11 @@ def mark_student_attendance_view(request):
             saved += 1
 
             if queue_absent_whatsapp and st_code == StudentAttendance.STATUS_ABSENT and not rec.whatsapp_queued:
-                g = getattr(stu, "guardian", None)
-                wa_raw = (stu.whatsapp_number or (g.primary_mobile() if g else "")).strip()
-                wa_phone = normalize_whatsapp_phone(wa_raw)
+                wa_raw, wa_phone = _student_wa_phone(stu)
                 if (stu.whatsapp_consent or wa_raw) and wa_phone:
                     idem_key = f"STU_ABSENT:{stu.id}:{target_date.isoformat()}"
                     if not WhatsAppDeliveryLog.objects.filter(idempotency_key=idem_key).exists():
-                        cls_label = f"{stu.current_class.name if stu.current_class else ''} {stu.division.name if stu.division else ''}".strip()
-                        msg = (
-                            f"Dear Parent,\n\n"
-                            f"Student Absence Alert:\n"
-                            f"Student: {stu.full_name}\n"
-                            f"Admission No: {stu.admission_number}\n"
-                            f"Class: {cls_label}\n"
-                            f"Date: {target_date.strftime('%d/%m/%Y')}\n"
-                            f"Status: ABSENT\n\n"
-                            f"Please inform the class teacher if on leave.\n"
-                            f"Irshad English School, Melattur"
-                        )
+                        msg = _build_student_absent_whatsapp_message(stu, target_date)
                         WhatsAppDeliveryLog.objects.create(
                             report_date=target_date,
                             recipient_name=stu.full_name,
@@ -780,7 +797,195 @@ def mark_student_attendance_view(request):
                         rec.save(update_fields=["whatsapp_queued"])
                         queued_wa += 1
 
-    return Response({"saved_count": saved, "whatsapp_queued_count": queued_wa})
+    cloud_sync = _try_sync_student_attendance_cloud(days_back=2) if saved > 0 else {"skipped": True}
+    return Response({"saved_count": saved, "whatsapp_queued_count": queued_wa, "cloud_sync": cloud_sync})
+
+
+@api_view(["GET"])
+@permission_classes([CanMarkStudentAttendance])
+def student_absentees_list_view(request):
+    """List absent students for the date (synced live with Supabase) for local Admin manual WhatsApp."""
+    if get_user_role(request.user) == UserProfile.ROLE_TEACHER:
+        return Response({"detail": "Absentee review & WhatsApp sending is restricted to School Admin."}, status=403)
+
+    target_date_raw = request.query_params.get("date")
+    try:
+        target_date = datetime.strptime(target_date_raw, "%Y-%m-%d").date() if target_date_raw else timezone.localdate()
+    except ValueError:
+        target_date = timezone.localdate()
+
+    cloud_sync = None
+    if str(request.query_params.get("sync", "")).lower() in ("1", "true", "yes"):
+        cloud_sync = _try_sync_student_attendance_cloud(days_back=7)
+
+    qs = (
+        StudentAttendance.objects.select_related("student", "school_class", "division", "student__guardian")
+        .filter(attendance_date=target_date, status=StudentAttendance.STATUS_ABSENT, student__status=Student.STATUS_ACTIVE)
+        .order_by("school_class__display_order", "division__name", "student__full_name")
+    )
+    class_id = request.query_params.get("class_id")
+    if class_id:
+        qs = qs.filter(school_class_id=class_id)
+    division_id = request.query_params.get("division_id")
+    if division_id:
+        qs = qs.filter(division_id=division_id)
+
+    records = list(qs)
+    idem_keys = [f"STU_ABSENT:{r.student_id}:{target_date.isoformat()}" for r in records]
+    logs_by_key = {
+        log.idempotency_key: log
+        for log in WhatsAppDeliveryLog.objects.filter(idempotency_key__in=idem_keys)
+    }
+
+    rows = []
+    for rec in records:
+        stu = rec.student
+        wa_raw, wa_phone = _student_wa_phone(stu)
+        idem_key = f"STU_ABSENT:{stu.id}:{target_date.isoformat()}"
+        log = logs_by_key.get(idem_key)
+        wa_status = log.status if log else ("QUEUED" if rec.whatsapp_queued else "PENDING")
+        rows.append({
+            "attendance_id": str(rec.id),
+            "student_id": str(stu.id),
+            "admission_number": stu.admission_number,
+            "full_name": stu.full_name,
+            "class_name": rec.school_class.name if rec.school_class else (stu.current_class.name if stu.current_class else ""),
+            "division_name": rec.division.name if rec.division else (stu.division.name if stu.division else ""),
+            "guardian_phone": wa_raw,
+            "whatsapp_phone": wa_phone,
+            "marked_by": rec.marked_by_username or "teacher",
+            "updated_at": rec.updated_at.isoformat() if rec.updated_at else "",
+            "wa_status": wa_status,
+            "wa_error": log.error_message if (log and log.status == WhatsAppDeliveryLog.STATUS_FAILED) else "",
+        })
+
+    return Response({
+        "date": target_date.isoformat(),
+        "total_absent": len(rows),
+        "rows": rows,
+        "cloud_sync": cloud_sync,
+    })
+
+
+@api_view(["POST"])
+@permission_classes([IsStudentAdmin])
+def send_student_absent_whatsapp_view(request):
+    """Manually send WhatsApp absence messages from the local school PC for selected/pending absent students."""
+    if os.getenv("VERCEL"):
+        return Response(
+            {"detail": "WhatsApp messages can only be sent from the local school PC."},
+            status=400,
+        )
+
+    from attendance.models import WhatsAppConfig
+    from attendance.services.whatsapp_service import _send_via_qr_bridge, get_whatsapp_bridge_status
+
+    target_date_raw = request.data.get("date")
+    try:
+        target_date = datetime.strptime(target_date_raw, "%Y-%m-%d").date() if target_date_raw else timezone.localdate()
+    except ValueError:
+        target_date = timezone.localdate()
+
+    # Pull latest status from Supabase first so students updated to PRESENT are never messaged as ABSENT
+    _try_sync_student_attendance_cloud(days_back=2)
+
+    cfg = WhatsAppConfig.get_solo()
+    bridge = get_whatsapp_bridge_status(cfg)
+    if not bridge.get("connected"):
+        return Response(
+            {"detail": "WhatsApp QR Bridge is disconnected. Connect WhatsApp in Automation first."},
+            status=400,
+        )
+
+    student_ids = request.data.get("student_ids") or []
+    force = bool(request.data.get("force", False))
+
+    qs = (
+        StudentAttendance.objects.select_related("student", "school_class", "division", "student__guardian")
+        .filter(attendance_date=target_date, status=StudentAttendance.STATUS_ABSENT, student__status=Student.STATUS_ACTIVE)
+    )
+    if student_ids:
+        qs = qs.filter(student_id__in=student_ids)
+
+    sent_count = 0
+    failed_count = 0
+    skipped_count = 0
+    results = []
+
+    for rec in qs:
+        stu = rec.student
+        idem_key = f"STU_ABSENT:{stu.id}:{target_date.isoformat()}"
+        existing_log = WhatsAppDeliveryLog.objects.filter(idempotency_key=idem_key).first()
+        if existing_log and existing_log.status == WhatsAppDeliveryLog.STATUS_SENT and not force:
+            skipped_count += 1
+            results.append({"student_id": str(stu.id), "full_name": stu.full_name, "status": "SKIPPED_ALREADY_SENT"})
+            continue
+
+        _raw, wa_phone = _student_wa_phone(stu)
+        if not wa_phone:
+            skipped_count += 1
+            results.append({"student_id": str(stu.id), "full_name": stu.full_name, "status": "SKIPPED_NO_PHONE"})
+            continue
+
+        msg = _build_student_absent_whatsapp_message(stu, target_date)
+        ok, msg_id, err = _send_via_qr_bridge(cfg, wa_phone, msg)
+        log_status = WhatsAppDeliveryLog.STATUS_SENT if ok else WhatsAppDeliveryLog.STATUS_FAILED
+        if existing_log:
+            existing_log.recipient_phone = wa_phone
+            existing_log.status = log_status
+            existing_log.provider_message_id = msg_id
+            existing_log.error_message = "" if ok else err[:400]
+            existing_log.payload_preview = msg[:1000]
+            existing_log.full_message = msg
+            existing_log.sent_at = timezone.now()
+            existing_log.save()
+        else:
+            WhatsAppDeliveryLog.objects.create(
+                report_date=target_date,
+                recipient_name=stu.full_name,
+                recipient_phone=wa_phone,
+                message_type="STUDENT_ABSENT",
+                source_module="STUDENTS",
+                idempotency_key=idem_key,
+                status=log_status,
+                provider_message_id=msg_id,
+                error_message="" if ok else err[:400],
+                payload_preview=msg[:1000],
+                full_message=msg,
+            )
+
+        if ok:
+            rec.whatsapp_queued = True
+            rec.save(update_fields=["whatsapp_queued"])
+            sent_count += 1
+            results.append({"student_id": str(stu.id), "full_name": stu.full_name, "status": "SENT"})
+        else:
+            failed_count += 1
+            results.append({"student_id": str(stu.id), "full_name": stu.full_name, "status": "FAILED", "error": err})
+
+    _try_sync_student_attendance_cloud(days_back=2)
+    _audit(
+        request,
+        "SEND_STUDENT_ABSENT_WHATSAPP",
+        "StudentAttendance",
+        target_date.isoformat(),
+        f"Manual student absent WhatsApp: sent={sent_count}, failed={failed_count}, skipped={skipped_count}.",
+    )
+    return Response({
+        "ok": True,
+        "sent_count": sent_count,
+        "failed_count": failed_count,
+        "skipped_count": skipped_count,
+        "results": results,
+    })
+
+
+@api_view(["POST"])
+@permission_classes([CanMarkStudentAttendance])
+def sync_student_attendance_now_view(request):
+    """Trigger immediate bidirectional StudentAttendance sync between local SQLite and Supabase."""
+    res = _try_sync_student_attendance_cloud(days_back=7)
+    return Response(res)
 
 
 from students.services.photo_service import (

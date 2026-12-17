@@ -7,8 +7,10 @@ import {
   ClockAlert,
   MessageCircle,
   Pencil,
+  RefreshCw,
   Save,
   Search,
+  Send,
   Users,
   XCircle,
 } from "lucide-react";
@@ -32,12 +34,18 @@ export default function StudentAttendancePage({ userRole }) {
   const [divisionId, setDivisionId] = useState("");
   const [search, setSearch] = useState("");
   const [rows, setRows] = useState([]);
-  const [queueWa, setQueueWa] = useState(true);
+  const [queueWa, setQueueWa] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
+  const [activeTab, setActiveTab] = useState("register"); // register | absentees
+  const [absentRows, setAbsentRows] = useState([]);
+  const [absentLoading, setAbsentLoading] = useState(false);
+  const [absentClassFilter, setAbsentClassFilter] = useState("");
+  const [sendingWaId, setSendingWaId] = useState("");
+  const [cloudSyncing, setCloudSyncing] = useState(false);
 
   useEffect(() => {
     studentsApi.classes().then((cls) => {
@@ -85,6 +93,89 @@ export default function StudentAttendancePage({ userRole }) {
       loadList();
     }
   }, [activeDate, classId, divisionId]);
+
+  const loadAbsentees = async (syncCloud = false) => {
+    if (isTeacher) return;
+    setAbsentLoading(true);
+    try {
+      const res = await studentsApi.absentees({
+        date: activeDate,
+        class_id: absentClassFilter,
+        sync: syncCloud ? "1" : "",
+      });
+      setAbsentRows(res.rows || []);
+    } catch {
+      // ignore
+    } finally {
+      setAbsentLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isTeacher) {
+      loadAbsentees(false);
+    }
+  }, [activeDate, absentClassFilter, isTeacher]);
+
+  // 1-minute live auto-refresh from local & Supabase on Admin/Principal PC
+  useEffect(() => {
+    if (isTeacher) return undefined;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        loadAbsentees(true);
+        if (classId) loadList();
+      }
+    }, 60000);
+    return () => clearInterval(timer);
+  }, [isTeacher, activeDate, absentClassFilter, classId, divisionId]);
+
+  const handleManualSyncNow = async () => {
+    setCloudSyncing(true);
+    setMsg("");
+    try {
+      const res = await studentsApi.syncAttendanceCloud();
+      await loadAbsentees(false);
+      if (classId) loadList();
+      if (res?.skipped) {
+        setMsg("Refreshed local attendance & absentees.");
+      } else {
+        setMsg(
+          `Live Supabase sync complete: pulled ${res?.pulled || 0}, pushed ${res?.pushed || 0} student attendance update(s).`
+        );
+      }
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  const handleSendAbsentWhatsApp = async (studentIds = null) => {
+    const key = studentIds && studentIds.length === 1 ? studentIds[0] : "ALL";
+    if (
+      key === "ALL" &&
+      !window.confirm("Send WhatsApp absence alert from this PC to all pending absent students?")
+    ) {
+      return;
+    }
+    setSendingWaId(key);
+    setMsg("");
+    try {
+      const res = await studentsApi.sendAbsentWhatsApp({
+        date: activeDate,
+        student_ids: studentIds || [],
+      });
+      setMsg(
+        `WhatsApp sent: ${res.sent_count}, Failed: ${res.failed_count}, Skipped: ${res.skipped_count}.`
+      );
+      await loadAbsentees(false);
+      if (classId) loadList();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSendingWaId("");
+    }
+  };
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -161,15 +252,16 @@ export default function StudentAttendancePage({ userRole }) {
     try {
       const res = await studentsApi.markAttendance({
         date: activeDate,
-        queue_absent_whatsapp: isTeacher ? true : queueWa,
+        queue_absent_whatsapp: isTeacher ? false : queueWa,
         entries: entriesToSave,
       });
       setMsg(
         isTeacher
-          ? `Saved attendance for ${res.saved_count} students.`
+          ? `Saved attendance for ${res.saved_count} students (synced live).`
           : `Saved attendance for ${res.saved_count} students · WhatsApp absence alerts queued: ${res.whatsapp_queued_count}.`
       );
       loadList();
+      if (!isTeacher) loadAbsentees(false);
     } catch (err) {
       alert(err.message);
     } finally {
@@ -211,11 +303,180 @@ export default function StudentAttendancePage({ userRole }) {
             <p className="text-xs text-slate-500">
               {isTeacher
                 ? `Today (${todayIso}) · Mark Present or Absent for your class`
-                : "Take and manage daily attendance for all classes"}
+                : "Live synced every 1 min with Supabase · Review Absentees and click Send Message manually on this PC"}
             </p>
           </div>
         </div>
+
+        {!isTeacher && (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex bg-white border border-slate-200 rounded-xl p-1 shadow-2xs text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setActiveTab("register")}
+                className={`px-3 py-1.5 rounded-lg transition-colors ${
+                  activeTab === "register" ? "bg-blue-600 text-white" : "text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                Class Register
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab("absentees");
+                  loadAbsentees(true);
+                }}
+                className={`px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-colors ${
+                  activeTab === "absentees" ? "bg-red-600 text-white" : "text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                <span>Absent List &amp; Send WhatsApp</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                    activeTab === "absentees" ? "bg-white/20 text-white" : "bg-red-50 text-red-700"
+                  }`}
+                >
+                  {absentRows.length}
+                </span>
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={cloudSyncing}
+              onClick={handleManualSyncNow}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 shadow-2xs"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? "animate-spin" : ""}`} />
+              <span>{cloudSyncing ? "Syncing..." : "Sync Supabase Now"}</span>
+            </button>
+          </div>
+        )}
       </div>
+
+      {!isTeacher && activeTab === "absentees" ? (
+        <div className="bg-white border border-slate-200/80 rounded-xl shadow-2xs p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <input
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="px-3 py-1.5 border border-slate-200 rounded-lg font-medium bg-white"
+              />
+              <select
+                value={absentClassFilter}
+                onChange={(e) => setAbsentClassFilter(e.target.value)}
+                className="px-3 py-1.5 border border-slate-200 rounded-lg bg-white font-semibold"
+              >
+                <option value="">All Classes Today</option>
+                {classes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+              <span className="px-2.5 py-1 rounded-full bg-red-50 border border-red-200 text-red-800 font-semibold">
+                Absent: {absentRows.length}
+              </span>
+              <span className="text-[11px] text-slate-500">
+                Auto-refreshes every 1 min · Updates to Present disappear automatically
+              </span>
+            </div>
+
+            {userRole === "ADMIN" && (
+              <button
+                type="button"
+                disabled={sendingWaId !== "" || absentRows.filter((r) => r.wa_status !== "SENT").length === 0}
+                onClick={() => handleSendAbsentWhatsApp(null)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {sendingWaId === "ALL"
+                  ? "Sending..."
+                  : `Send All Pending (${absentRows.filter((r) => r.wa_status !== "SENT").length})`}
+              </button>
+            )}
+          </div>
+
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-xs border-collapse">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <tr>
+                  <th className="text-left px-3 py-2.5 font-semibold">#</th>
+                  <th className="text-left px-3 py-2.5 font-semibold">Student Name</th>
+                  <th className="text-left px-3 py-2.5 font-semibold">Class</th>
+                  <th className="text-left px-3 py-2.5 font-semibold">Guardian Phone</th>
+                  <th className="text-left px-3 py-2.5 font-semibold">Marked By</th>
+                  <th className="text-left px-3 py-2.5 font-semibold">WhatsApp</th>
+                  {userRole === "ADMIN" && <th className="text-right px-3 py-2.5 font-semibold">Manual Send</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {absentLoading ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                      Syncing absentees from Supabase &amp; local database...
+                    </td>
+                  </tr>
+                ) : absentRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                      No absent students recorded for {activeDate}.
+                    </td>
+                  </tr>
+                ) : (
+                  absentRows.map((r, idx) => (
+                    <tr key={r.student_id} className="hover:bg-slate-50">
+                      <td className="px-3 py-2 font-mono text-slate-500">{idx + 1}</td>
+                      <td className="px-3 py-2 font-semibold text-slate-900">
+                        {r.full_name}
+                        <div className="text-[10px] text-slate-400 font-mono">{r.admission_number}</div>
+                      </td>
+                      <td className="px-3 py-2 font-medium text-slate-700 whitespace-nowrap">
+                        {formatClassDiv(r.class_name, r.division_name)}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-slate-700">{r.guardian_phone || "—"}</td>
+                      <td className="px-3 py-2 text-slate-600">{r.marked_by}</td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`px-2 py-0.5 rounded-full font-semibold text-[11px] ${
+                            r.wa_status === "SENT"
+                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              : r.wa_status === "FAILED"
+                              ? "bg-red-50 text-red-700 border border-red-200"
+                              : "bg-amber-50 text-amber-800 border border-amber-200"
+                          }`}
+                        >
+                          {r.wa_status}
+                        </span>
+                        {r.wa_error && <div className="text-[10px] text-red-600 mt-0.5">{r.wa_error}</div>}
+                      </td>
+                      {userRole === "ADMIN" && (
+                        <td className="px-3 py-2 text-right">
+                          <button
+                            type="button"
+                            disabled={sendingWaId !== "" || !r.whatsapp_phone}
+                            onClick={() => handleSendAbsentWhatsApp([r.student_id])}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-semibold"
+                          >
+                            <Send className="w-3 h-3" />
+                            {sendingWaId === r.student_id
+                              ? "Sending..."
+                              : r.wa_status === "SENT"
+                              ? "Resend"
+                              : "Send Message"}
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        <>
 
       {/* KPI Summary Cards */}
       <div className={`grid gap-3 ${isTeacher ? "grid-cols-3" : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"}`}>
@@ -769,6 +1030,8 @@ export default function StudentAttendancePage({ userRole }) {
               : `Save Attendance (${summary.marked})`}
           </button>
         </div>
+      )}
+        </>
       )}
     </div>
   );

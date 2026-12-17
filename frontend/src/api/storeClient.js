@@ -58,6 +58,20 @@ export const studentsApi = {
   },
   markAttendance: (data) =>
     apiRequest("/students/attendance/mark/", { method: "POST", body: JSON.stringify(data) }),
+  absentees: (params = {}) => {
+    const qs = new URLSearchParams(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== "")
+    ).toString();
+    return apiRequest(`/students/attendance/absentees/${qs ? `?${qs}` : ""}`);
+  },
+  sendAbsentWhatsApp: (data) =>
+    apiRequest("/students/attendance/send-absent-whatsapp/", {
+      method: "POST",
+      body: JSON.stringify(data),
+      timeoutMs: 60000,
+    }),
+  syncAttendanceCloud: () =>
+    apiRequest("/students/attendance/sync-cloud/", { method: "POST" }),
   photoConfig: () => apiRequest("/students/photo-config/"),
   savePhotoConfig: (folder_path) =>
     apiRequest("/students/photo-config/", {

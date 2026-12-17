@@ -30,6 +30,7 @@ from attendance.services.cloud_sync_service import (
     enqueue_entities,
     process_sync_queue,
     pull_cloud_changes,
+    sync_student_attendance_bidirectional,
 )
 from attendance.services.rules_engine import run_auto_checkout_job
 from attendance.services.sync_service import sync_from_essl_direct, sync_from_smartoffice
@@ -201,6 +202,7 @@ class Command(BaseCommand):
         last_smartoffice_ts = 0.0
         last_gjschool_ts = 0.0
         last_cloud_pull_ts = 0.0
+        last_student_att_sync_ts = 0.0
         last_device_fetch_at = None
         last_cloud_sync_at = None
         enqueued_boot = False
@@ -297,6 +299,9 @@ class Command(BaseCommand):
                         if now_epoch - last_cloud_pull_ts >= 30:
                             pull_cloud_changes()
                             last_cloud_pull_ts = now_epoch
+                        if now_epoch - last_student_att_sync_ts >= 60:
+                            sync_student_attendance_bidirectional(days_back=7)
+                            last_student_att_sync_ts = now_epoch
                         sync_res = process_sync_queue()
                         if sync_res.get("ok") and not sync_res.get("skipped"):
                             last_cloud_sync_at = timezone.now()

@@ -989,13 +989,14 @@ def sync_user_account_to_supabase(user, role: str) -> dict:
             )
             if not created:
                 remote_user.email = user.email or ""
+                remote_user.first_name = user.first_name or ""
                 remote_user.password = user.password
                 remote_user.is_active = user.is_active
                 remote_user.is_staff = user.is_staff
                 remote_user.is_superuser = user.is_superuser
                 remote_user.save(
                     using=alias,
-                    update_fields=["email", "password", "is_active", "is_staff", "is_superuser"],
+                    update_fields=["email", "first_name", "password", "is_active", "is_staff", "is_superuser"],
                 )
             UserProfile.objects.using(alias).update_or_create(
                 user=remote_user,
@@ -1113,6 +1114,170 @@ def sync_lightweight_students_to_supabase() -> dict:
     except Exception as exc:
         logger.warning("Lightweight student cloud sync failed: %s", exc)
         return {"ok": False, "error": str(exc)}
+
+
+def sync_student_attendance_bidirectional(days_back: int = 7, alias: str = "supabase") -> dict:
+    """Two-way last-writer-wins live sync of StudentAttendance between local SQLite and Supabase."""
+    if not is_supabase_target_available():
+        return {"ok": True, "skipped": True, "pulled": 0, "pushed": 0}
+
+    from students.models import Division, SchoolClass, Student, StudentAttendance
+
+    cutoff = timezone.localdate() - timedelta(days=max(1, int(days_back or 7)))
+    pulled = 0
+    pushed = 0
+    try:
+        local_students_by_adm = {
+            s.admission_number: s
+            for s in Student.objects.select_related("current_class", "division").all()
+        }
+        local_cls_by_name = {c.name: c for c in SchoolClass.objects.all()}
+        local_div_by_key = {
+            (d.school_class.name, d.name): d
+            for d in Division.objects.select_related("school_class").all()
+        }
+
+        # 1) Pull newer cloud marks (including ABSENT <-> PRESENT updates from teachers on web/Vercel)
+        remote_qs = (
+            StudentAttendance.objects.using(alias)
+            .select_related("student", "school_class", "division")
+            .filter(attendance_date__gte=cutoff)
+        )
+        remote_rows = list(remote_qs)
+        local_att_map = {
+            (r.student.admission_number, r.attendance_date): r
+            for r in StudentAttendance.objects.select_related("student").filter(attendance_date__gte=cutoff)
+        }
+
+        for rrec in remote_rows:
+            adm = rrec.student.admission_number if rrec.student else ""
+            lstu = local_students_by_adm.get(adm)
+            if not lstu:
+                continue
+            lrec = local_att_map.get((adm, rrec.attendance_date))
+            r_ts = rrec.updated_at
+            l_ts = lrec.updated_at if lrec else None
+            if lrec is None or (r_ts and (not l_ts or r_ts > l_ts)):
+                l_cls = local_cls_by_name.get(rrec.school_class.name) if rrec.school_class else lstu.current_class
+                l_div = (
+                    local_div_by_key.get((rrec.school_class.name, rrec.division.name))
+                    if (rrec.school_class and rrec.division)
+                    else lstu.division
+                )
+                if lrec is None:
+                    lrec = StudentAttendance.objects.create(
+                        student=lstu,
+                        attendance_date=rrec.attendance_date,
+                        school_class=l_cls,
+                        division=l_div,
+                        status=rrec.status,
+                        remarks=rrec.remarks or "",
+                        marked_by_username=rrec.marked_by_username or "",
+                        whatsapp_queued=bool(rrec.whatsapp_queued),
+                    )
+                else:
+                    lrec.school_class = l_cls
+                    lrec.division = l_div
+                    lrec.status = rrec.status
+                    lrec.remarks = rrec.remarks or ""
+                    lrec.marked_by_username = rrec.marked_by_username or ""
+                    lrec.whatsapp_queued = bool(lrec.whatsapp_queued or rrec.whatsapp_queued)
+                    lrec.save(
+                        update_fields=[
+                            "school_class",
+                            "division",
+                            "status",
+                            "remarks",
+                            "marked_by_username",
+                            "whatsapp_queued",
+                            "updated_at",
+                        ]
+                    )
+                if r_ts:
+                    StudentAttendance.objects.filter(pk=lrec.pk).update(updated_at=r_ts)
+                    lrec.updated_at = r_ts
+                local_att_map[(adm, rrec.attendance_date)] = lrec
+                pulled += 1
+
+        # 2) Push newer local marks up to Supabase
+        remote_students_by_adm = {s.admission_number: s for s in Student.objects.using(alias).all()}
+        missing_students = [
+            adm for (adm, _dt) in local_att_map.keys() if adm and adm not in remote_students_by_adm
+        ]
+        if missing_students:
+            sync_lightweight_students_to_supabase()
+            remote_students_by_adm = {s.admission_number: s for s in Student.objects.using(alias).all()}
+
+        remote_cls_by_name = {c.name: c for c in SchoolClass.objects.using(alias).all()}
+        remote_div_by_key = {
+            (d.school_class.name, d.name): d
+            for d in Division.objects.using(alias).select_related("school_class").all()
+        }
+        remote_att_map = {
+            (r.student.admission_number, r.attendance_date): r
+            for r in StudentAttendance.objects.using(alias)
+            .select_related("student")
+            .filter(attendance_date__gte=cutoff)
+        }
+
+        for (adm, att_date), lrec in local_att_map.items():
+            rstu = remote_students_by_adm.get(adm)
+            if not rstu:
+                continue
+            rrec = remote_att_map.get((adm, att_date))
+            l_ts = lrec.updated_at
+            r_ts = rrec.updated_at if rrec else None
+            needs_push = (
+                rrec is None
+                or (l_ts and (not r_ts or l_ts > r_ts))
+                or (bool(lrec.whatsapp_queued) and not bool(rrec.whatsapp_queued))
+            )
+            if not needs_push:
+                continue
+            r_cls = remote_cls_by_name.get(lrec.school_class.name) if lrec.school_class else rstu.current_class
+            r_div = (
+                remote_div_by_key.get((lrec.school_class.name, lrec.division.name))
+                if (lrec.school_class and lrec.division)
+                else rstu.division
+            )
+            if rrec is None:
+                rrec = StudentAttendance.objects.using(alias).create(
+                    student=rstu,
+                    attendance_date=att_date,
+                    school_class=r_cls,
+                    division=r_div,
+                    status=lrec.status,
+                    remarks=lrec.remarks or "",
+                    marked_by_username=lrec.marked_by_username or "",
+                    whatsapp_queued=bool(lrec.whatsapp_queued),
+                )
+            else:
+                rrec.school_class = r_cls
+                rrec.division = r_div
+                rrec.status = lrec.status
+                rrec.remarks = lrec.remarks or ""
+                rrec.marked_by_username = lrec.marked_by_username or ""
+                rrec.whatsapp_queued = bool(lrec.whatsapp_queued or rrec.whatsapp_queued)
+                rrec.save(
+                    using=alias,
+                    update_fields=[
+                        "school_class",
+                        "division",
+                        "status",
+                        "remarks",
+                        "marked_by_username",
+                        "whatsapp_queued",
+                        "updated_at",
+                    ],
+                )
+            if l_ts:
+                StudentAttendance.objects.using(alias).filter(pk=rrec.pk).update(updated_at=l_ts)
+            pushed += 1
+
+        return {"ok": True, "pulled": pulled, "pushed": pushed}
+    except Exception as exc:
+        logger.warning("Student attendance cloud sync error: %s", exc)
+        return {"ok": False, "pulled": pulled, "pushed": pushed, "error": str(exc)}
 
 
 def get_supabase_storage_status() -> dict:

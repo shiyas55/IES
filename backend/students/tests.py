@@ -556,4 +556,73 @@ class GJSchoolStudentSyncTests(TestCase):
         self.assertEqual(bulk_resp.status_code, 200)
         self.assertGreaterEqual(bulk_resp.json()["created_count"], 1)
 
+    def test_absent_list_and_manual_whatsapp_send_skips_updated_present(self):
+        from django.utils import timezone
+        from attendance.models import WhatsAppConfig
+
+        WhatsAppConfig.get_solo()
+        ay = AcademicYear.objects.create(name="2026-27", is_current=True)
+        cls1 = SchoolClass.objects.create(name="Class 3", display_order=3)
+        div_a = Division.objects.create(school_class=cls1, name="A", class_teacher=self.teacher)
+        stu_a = Student.objects.create(
+            admission_number="601",
+            full_name="Absent Kid",
+            current_class=cls1,
+            division=div_a,
+            academic_year=ay,
+            whatsapp_number="9496000011",
+            whatsapp_consent=True,
+        )
+        stu_b = Student.objects.create(
+            admission_number="602",
+            full_name="Updated Present Kid",
+            current_class=cls1,
+            division=div_a,
+            academic_year=ay,
+            whatsapp_number="9496000022",
+            whatsapp_consent=True,
+        )
+        today_str = timezone.localdate().isoformat()
+
+        # Teacher marks both ABSENT without auto-queuing WhatsApp
+        self.client.force_authenticate(user=self.teacher)
+        r_mark = self.client.post(
+            "/api/students/attendance/mark/",
+            {
+                "date": today_str,
+                "queue_absent_whatsapp": False,
+                "entries": [
+                    {"student_id": str(stu_a.id), "status": "ABSENT"},
+                    {"student_id": str(stu_b.id), "status": "ABSENT"},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(r_mark.status_code, 200)
+        self.assertEqual(r_mark.json()["whatsapp_queued_count"], 0)
+
+        # Teacher updates stu_b to PRESENT
+        self.client.post(
+            "/api/students/attendance/mark/",
+            {"date": today_str, "queue_absent_whatsapp": False, "entries": [{"student_id": str(stu_b.id), "status": "PRESENT"}]},
+            format="json",
+        )
+
+        # Admin sees ONLY Absent Kid in absentees list and manually triggers WhatsApp
+        self.client.force_authenticate(user=self.admin)
+        abs_resp = self.client.get(f"/api/students/attendance/absentees/?date={today_str}")
+        self.assertEqual(abs_resp.status_code, 200)
+        self.assertEqual([r["admission_number"] for r in abs_resp.json()["rows"]], ["601"])
+
+        with patch("attendance.services.whatsapp_service.get_whatsapp_bridge_status", return_value={"connected": True}):
+            with patch("attendance.services.whatsapp_service._send_via_qr_bridge", return_value=(True, "msg-601", "")) as m_send:
+                send_resp = self.client.post(
+                    "/api/students/attendance/send-absent-whatsapp/",
+                    {"date": today_str},
+                    format="json",
+                )
+                self.assertEqual(send_resp.status_code, 200)
+                self.assertEqual(send_resp.json()["sent_count"], 1)
+                self.assertEqual(m_send.call_count, 1)
+
 
