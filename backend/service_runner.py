@@ -21,6 +21,7 @@ LOGS_DIR = BACKEND_DIR / "logs"
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 load_dotenv(PROJECT_ROOT / ".env")
+HOST = os.getenv("BACKEND_HOST", "0.0.0.0").strip() or "0.0.0.0"
 PORT = int(os.getenv("BACKEND_PORT", "8765"))
 BRIDGE_DIR = PROJECT_ROOT / "whatsapp-bridge"
 BRIDGE_PORT = int(os.getenv("WHATSAPP_BRIDGE_PORT", "8787"))
@@ -125,7 +126,7 @@ def start_server_hidden() -> None:
             _pythonw_exe(),
             str(BACKEND_DIR / "manage.py"),
             "runserver",
-            f"127.0.0.1:{PORT}",
+            f"{HOST}:{PORT}",
             "--noreload",
         ],
         LOGS_DIR / "server.log",
