@@ -92,9 +92,9 @@ def connect_gjschool_readonly(
         f"DRIVER={{{preferred_driver}}}",
         f"SERVER={srv}",
         f"DATABASE={db}",
-        f"Connection Timeout={int(timeout)}",
     ]
-    if "ODBC Driver 1" in preferred_driver:
+    if "ODBC Driver 1" in preferred_driver or "Native Client" in preferred_driver:
+        parts.append(f"Connection Timeout={int(timeout)}")
         parts.append("ApplicationIntent=ReadOnly")
         parts.append("TrustServerCertificate=yes")
     if uid:
@@ -104,7 +104,22 @@ def connect_gjschool_readonly(
         parts.append("Trusted_Connection=yes")
 
     conn_str = ";".join(parts) + ";"
-    return pyodbc.connect(conn_str, readonly=True, timeout=timeout)
+    try:
+        return pyodbc.connect(conn_str, readonly=True, timeout=timeout)
+    except Exception as exc:
+        raise RuntimeError(_format_odbc_error(exc, uid=uid, server=srv, database=db)) from exc
+
+
+def _format_odbc_error(exc: Exception, *, uid: str, server: str, database: str) -> str:
+    raw = str(exc)
+    if "SSPI" in raw or not uid:
+        return (
+            f"Windows Authentication cannot connect across workgroup PCs to {server} ({database}). "
+            "Enter the e-School SQL Server Username and Password (SQL Authentication, e.g. a read-only SQL login or sa) and test again."
+        )
+    if "18456" in raw or "Login failed" in raw:
+        return f"SQL Server rejected login for user '{uid}' on {server} ({database}). Verify SQL Username and Password."
+    return raw
 
 
 def _quote_ident(name: str) -> str:

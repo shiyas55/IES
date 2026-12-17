@@ -1086,7 +1086,7 @@ export default function StudentsDirectoryPage({ userRole, isSuperAdmin = false, 
             </div>
 
             <p className="text-xs text-slate-600">
-              Reads <b>strictly read-only</b> from <code className="bg-slate-100 px-1">SCHOOL2627</code> on Office2 into your local PC database &amp; lightweight Supabase sync without changing anything in e-School or Attendance.
+              Reads <b>strictly read-only</b> from <code className="bg-slate-100 px-1">SCHOOL2627</code> on Office2 into your local PC database &amp; lightweight Supabase sync without changing anything in e-School or Attendance. Requires a <b>SQL Server Username &amp; Password</b> (Windows Auth across workgroup PCs fails with SSPI).
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">

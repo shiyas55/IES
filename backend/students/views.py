@@ -1192,4 +1192,5 @@ def gjschool_sync_now_view(request):
         )
         return Response(res)
     except Exception as exc:
-        return Response({"ok": False, "error": str(exc)}, status=400)
+        msg = str(exc)
+        return Response({"ok": False, "detail": msg, "error": msg}, status=400)
