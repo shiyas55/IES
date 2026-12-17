@@ -747,57 +747,144 @@ def mark_student_attendance_view(request):
         }
     )
 
-    saved = 0
-    queued_wa = 0
-    teacher_div_ids = _teacher_assigned_division_ids(request.user) if is_teacher else None
-    with transaction.atomic():
-        for item in entries:
-            sid = item.get("student_id")
-            st_code = str(item.get("status") or "").upper()
-            if st_code not in allowed_statuses:
-                continue
-            stu = Student.objects.select_related("current_class", "division", "guardian").filter(pk=sid).first()
-            if not stu:
-                continue
-            if is_teacher and (not teacher_div_ids or stu.division_id not in teacher_div_ids):
-                continue
+    teacher_div_ids = set(_teacher_assigned_division_ids(request.user)) if is_teacher else None
+    valid_items: list[tuple[str, str, str]] = []
+    for item in entries:
+        sid = str(item.get("student_id") or "").strip()
+        st_code = str(item.get("status") or "").upper()
+        if not sid or st_code not in allowed_statuses:
+            continue
+        rem_txt = "" if is_teacher else str(item.get("remarks") or "").strip()
+        valid_items.append((sid, st_code, rem_txt))
 
-            rec, _ = StudentAttendance.objects.update_or_create(
+    if not valid_items:
+        return Response({"saved_count": 0, "whatsapp_queued_count": 0, "cloud_sync": {"skipped": True}})
+
+    candidate_ids = list({sid for sid, _, _ in valid_items})
+    students_map = {
+        str(s.id): s
+        for s in Student.objects.select_related("current_class", "division", "guardian").filter(pk__in=candidate_ids)
+    }
+    existing_att = {
+        str(rec.student_id): rec
+        for rec in StudentAttendance.objects.filter(attendance_date=target_date, student_id__in=list(students_map.keys()))
+    }
+
+    now_ts = timezone.now()
+    to_create: list[StudentAttendance] = []
+    to_update: list[StudentAttendance] = []
+    wa_candidates: list[tuple[Student, StudentAttendance]] = []
+
+    for sid, st_code, rem_txt in valid_items:
+        stu = students_map.get(sid)
+        if not stu:
+            continue
+        if is_teacher and (not teacher_div_ids or stu.division_id not in teacher_div_ids):
+            continue
+
+        rec = existing_att.get(sid)
+        if rec is None:
+            rec = StudentAttendance(
                 student=stu,
                 attendance_date=target_date,
-                defaults={
-                    "school_class": stu.current_class,
-                    "division": stu.division,
-                    "status": st_code,
-                    "remarks": "" if is_teacher else str(item.get("remarks") or "").strip(),
-                    "marked_by": request.user,
-                    "marked_by_username": request.user.username,
-                },
+                school_class=stu.current_class,
+                division=stu.division,
+                status=st_code,
+                remarks=rem_txt,
+                marked_by=request.user,
+                marked_by_username=request.user.username,
             )
-            saved += 1
+            to_create.append(rec)
+            existing_att[sid] = rec
+        else:
+            rec.school_class = stu.current_class
+            rec.division = stu.division
+            rec.status = st_code
+            rec.remarks = rem_txt
+            rec.marked_by = request.user
+            rec.marked_by_username = request.user.username
+            rec.updated_at = now_ts
+            to_update.append(rec)
 
-            if queue_absent_whatsapp and st_code == StudentAttendance.STATUS_ABSENT and not rec.whatsapp_queued:
-                wa_raw, wa_phone = _student_wa_phone(stu)
-                if (stu.whatsapp_consent or wa_raw) and wa_phone:
-                    idem_key = f"STU_ABSENT:{stu.id}:{target_date.isoformat()}"
-                    if not WhatsAppDeliveryLog.objects.filter(idempotency_key=idem_key).exists():
-                        msg = _build_student_absent_whatsapp_message(stu, target_date)
-                        WhatsAppDeliveryLog.objects.create(
-                            report_date=target_date,
-                            recipient_name=stu.full_name,
-                            recipient_phone=wa_phone,
-                            message_type="STUDENT_ABSENT",
-                            source_module="STUDENTS",
-                            idempotency_key=idem_key,
-                            status=WhatsAppDeliveryLog.STATUS_QUEUED,
-                            payload_preview=msg[:1000],
-                            full_message=msg,
-                        )
-                        rec.whatsapp_queued = True
-                        rec.save(update_fields=["whatsapp_queued"])
-                        queued_wa += 1
+        if queue_absent_whatsapp and st_code == StudentAttendance.STATUS_ABSENT and not rec.whatsapp_queued:
+            wa_candidates.append((stu, rec))
 
-    cloud_sync = _try_sync_student_attendance_cloud(days_back=2) if saved > 0 else {"skipped": True}
+    saved = len(to_create) + len(to_update)
+    queued_wa = 0
+    wa_logs_to_create: list[WhatsAppDeliveryLog] = []
+    wa_att_to_flag: list[StudentAttendance] = []
+
+    if wa_candidates:
+        cand_keys = [f"STU_ABSENT:{stu.id}:{target_date.isoformat()}" for stu, _ in wa_candidates]
+        existing_keys = set(
+            WhatsAppDeliveryLog.objects.filter(idempotency_key__in=cand_keys).values_list("idempotency_key", flat=True)
+        )
+        seen_keys: set[str] = set()
+        for stu, rec in wa_candidates:
+            idem_key = f"STU_ABSENT:{stu.id}:{target_date.isoformat()}"
+            if idem_key in existing_keys or idem_key in seen_keys:
+                continue
+            wa_raw, wa_phone = _student_wa_phone(stu)
+            if not ((stu.whatsapp_consent or wa_raw) and wa_phone):
+                continue
+            msg = _build_student_absent_whatsapp_message(stu, target_date)
+            wa_logs_to_create.append(
+                WhatsAppDeliveryLog(
+                    report_date=target_date,
+                    recipient_name=stu.full_name,
+                    recipient_phone=wa_phone,
+                    message_type="STUDENT_ABSENT",
+                    source_module="STUDENTS",
+                    idempotency_key=idem_key,
+                    status=WhatsAppDeliveryLog.STATUS_QUEUED,
+                    payload_preview=msg[:1000],
+                    full_message=msg,
+                )
+            )
+            rec.whatsapp_queued = True
+            seen_keys.add(idem_key)
+            if rec.pk and rec not in to_update:
+                wa_att_to_flag.append(rec)
+            queued_wa += 1
+
+    with transaction.atomic():
+        if to_create:
+            StudentAttendance.objects.bulk_create(to_create, batch_size=250)
+        if to_update:
+            StudentAttendance.objects.bulk_update(
+                to_update,
+                [
+                    "school_class",
+                    "division",
+                    "status",
+                    "remarks",
+                    "marked_by",
+                    "marked_by_username",
+                    "whatsapp_queued",
+                    "updated_at",
+                ],
+                batch_size=250,
+            )
+        if wa_logs_to_create:
+            WhatsAppDeliveryLog.objects.bulk_create(wa_logs_to_create, batch_size=250)
+        if wa_att_to_flag:
+            StudentAttendance.objects.bulk_update(wa_att_to_flag, ["whatsapp_queued"], batch_size=250)
+
+    cloud_sync = {"skipped": True}
+    if saved > 0 and not os.getenv("VERCEL"):
+        import sys
+        import threading
+
+        if "test" in sys.argv:
+            cloud_sync = _try_sync_student_attendance_cloud(days_back=2)
+        else:
+            threading.Thread(
+                target=_try_sync_student_attendance_cloud,
+                kwargs={"days_back": 2},
+                daemon=True,
+            ).start()
+            cloud_sync = {"queued": True}
+
     return Response({"saved_count": saved, "whatsapp_queued_count": queued_wa, "cloud_sync": cloud_sync})
 
 

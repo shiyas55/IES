@@ -57,7 +57,11 @@ export const studentsApi = {
     return apiRequest(`/students/attendance/${qs ? `?${qs}` : ""}`);
   },
   markAttendance: (data) =>
-    apiRequest("/students/attendance/mark/", { method: "POST", body: JSON.stringify(data) }),
+    apiRequest("/students/attendance/mark/", {
+      method: "POST",
+      body: JSON.stringify(data),
+      timeoutMs: 60000,
+    }),
   absentees: (params = {}) => {
     const qs = new URLSearchParams(
       Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== "")
