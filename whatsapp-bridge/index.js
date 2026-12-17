@@ -169,6 +169,19 @@ async function startSocket({ forceFresh = false } = {}) {
           return;
         }
 
+        const isQrExpired = /qr refs attempts ended/i.test(errMsg);
+        if (isQrExpired) {
+          sock = null;
+          touchState({
+            status: "DISCONNECTED",
+            connected: false,
+            qrRaw: "",
+            qrDataUrl: "",
+            lastError: "QR code expired. Click 'Connect / Show QR' to generate a new QR.",
+          });
+          return;
+        }
+
         touchState({
           status: "DISCONNECTED",
           connected: false,
