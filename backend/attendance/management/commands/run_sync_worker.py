@@ -33,7 +33,10 @@ from attendance.services.cloud_sync_service import (
 )
 from attendance.services.rules_engine import run_auto_checkout_job
 from attendance.services.sync_service import sync_from_essl_direct, sync_from_smartoffice
-from attendance.services.whatsapp_service import send_daily_reports_to_recipients
+from attendance.services.whatsapp_service import (
+    send_daily_reports_to_recipients,
+    send_weekly_reports,
+)
 from integrations.essl_device import capture_essl_realtime_events
 from integrations.smartoffice_reader import probe_smartoffice_status
 
@@ -279,24 +282,43 @@ class Command(BaseCommand):
                             cycle_error = str(exc)
                         logger.exception("Cloud sync queue processing error")
 
-                # 5) Daily WhatsApp summary schedule
+                # 5) Daily & Weekend Weekly WhatsApp summary schedule
                 try:
                     wa_cfg = WhatsAppConfig.get_solo()
-                    if wa_cfg.enabled and wa_cfg.recipients_json:
+                    if wa_cfg.enabled and (wa_cfg.recipients_json or getattr(wa_cfg, "weekly_send_to_teachers", False)):
                         now_local = timezone.localtime()
-                        target_hhmm = (wa_cfg.daily_report_time or "09:30").strip()
-                        try:
-                            target_t = datetime.strptime(target_hhmm, "%H:%M").time()
-                        except ValueError:
-                            target_t = datetime.strptime("09:30", "%H:%M").time()
                         today = now_local.date()
-                        already_sent = WhatsAppDeliveryLog.objects.filter(
-                            report_date=today,
-                            message_type="DAILY_SUMMARY",
-                            status=WhatsAppDeliveryLog.STATUS_SENT,
-                        ).exists()
-                        if now_local.time() >= target_t and not already_sent:
-                            send_daily_reports_to_recipients(today)
+
+                        if wa_cfg.recipients_json:
+                            target_hhmm = (wa_cfg.daily_report_time or "09:30").strip()
+                            try:
+                                target_t = datetime.strptime(target_hhmm, "%H:%M").time()
+                            except ValueError:
+                                target_t = datetime.strptime("09:30", "%H:%M").time()
+                            already_sent = WhatsAppDeliveryLog.objects.filter(
+                                report_date=today,
+                                message_type="DAILY_SUMMARY",
+                                status=WhatsAppDeliveryLog.STATUS_SENT,
+                            ).exists()
+                            if now_local.time() >= target_t and not already_sent:
+                                send_daily_reports_to_recipients(today)
+
+                        if getattr(wa_cfg, "weekly_enabled", False):
+                            wk_day = (getattr(wa_cfg, "weekly_report_day", "Friday") or "Friday").strip().lower()
+                            today_day = now_local.strftime("%A").lower()
+                            if today_day == wk_day:
+                                wk_hhmm = (getattr(wa_cfg, "weekly_report_time", "15:00") or "15:00").strip()
+                                try:
+                                    wk_t = datetime.strptime(wk_hhmm, "%H:%M").time()
+                                except ValueError:
+                                    wk_t = datetime.strptime("15:00", "%H:%M").time()
+                                already_wk = WhatsAppDeliveryLog.objects.filter(
+                                    report_date=today,
+                                    message_type__in=["WEEKLY_SUMMARY", "WEEKLY_TEACHER"],
+                                    status=WhatsAppDeliveryLog.STATUS_SENT,
+                                ).exists()
+                                if now_local.time() >= wk_t and not already_wk:
+                                    send_weekly_reports(today)
                 except Exception:
                     logger.exception("WhatsApp check error")
 

@@ -189,7 +189,7 @@ export default function App() {
           />
         );
       case "teachers":
-        return <TeachersPage />;
+        return <TeachersPage userRole={user.role} />;
       case "departments":
         return (
           <DepartmentsPage

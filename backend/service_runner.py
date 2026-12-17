@@ -22,6 +22,8 @@ LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 load_dotenv(PROJECT_ROOT / ".env")
 PORT = int(os.getenv("BACKEND_PORT", "8765"))
+BRIDGE_DIR = PROJECT_ROOT / "whatsapp-bridge"
+BRIDGE_PORT = int(os.getenv("WHATSAPP_BRIDGE_PORT", "8787"))
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 CREATE_BREAKAWAY_FROM_JOB = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
 
@@ -75,6 +77,21 @@ def _hidden_startupinfo():
     return si
 
 
+def _node_exe() -> str | None:
+    import shutil
+
+    found = shutil.which("node")
+    if found and os.path.exists(found):
+        return found
+    for candidate in (
+        r"C:\Program Files\nodejs\node.exe",
+        r"C:\Program Files (x86)\nodejs\node.exe",
+    ):
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
 def _is_process_running(pattern: str) -> bool:
     """Check running processes in-process via Win32 WMI COM (zero PowerShell popups)."""
     try:
@@ -85,7 +102,9 @@ def _is_process_running(pattern: str) -> bool:
         pythoncom.CoInitialize()
         try:
             wmi = win32com.client.GetObject("winmgmts:")
-            procs = wmi.ExecQuery("SELECT CommandLine FROM Win32_Process WHERE Name LIKE 'python%'")
+            procs = wmi.ExecQuery(
+                "SELECT CommandLine FROM Win32_Process WHERE Name LIKE 'python%' OR Name = 'node.exe'"
+            )
             rx = re.compile(pattern, re.IGNORECASE)
             for p in procs:
                 cmd = getattr(p, "CommandLine", None) or ""
@@ -123,6 +142,19 @@ def start_worker_hidden() -> None:
             "run_sync_worker",
         ],
         LOGS_DIR / "worker.log",
+    )
+
+
+def start_whatsapp_bridge_hidden() -> None:
+    bridge_entry = BRIDGE_DIR / "index.js"
+    node_bin = _node_exe()
+    if not bridge_entry.exists() or not node_bin:
+        return
+    if _is_port_open("127.0.0.1", BRIDGE_PORT) or _is_process_running(r"whatsapp-bridge[\\/]+index\.js"):
+        return
+    _spawn_detached_hidden(
+        [node_bin, str(bridge_entry)],
+        LOGS_DIR / "whatsapp_bridge.log",
     )
 
 
@@ -165,7 +197,9 @@ def _terminate_python_pattern(pattern: str) -> int:
         pythoncom.CoInitialize()
         try:
             wmi = win32com.client.GetObject("winmgmts:")
-            procs = wmi.ExecQuery("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name LIKE 'python%'")
+            procs = wmi.ExecQuery(
+                "SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name LIKE 'python%' OR Name = 'node.exe'"
+            )
             rx = re.compile(pattern, re.IGNORECASE)
             current_pid = os.getpid()
             for p in procs:
@@ -185,7 +219,7 @@ def _terminate_python_pattern(pattern: str) -> int:
 
 
 def stop_all_hidden() -> int:
-    return _terminate_python_pattern(r"manage\.py\s+(runserver|run_sync_worker)")
+    return _terminate_python_pattern(r"(manage\.py\s+(runserver|run_sync_worker)|whatsapp-bridge[\\/]+index\.js)")
 
 
 def main() -> None:
@@ -193,6 +227,7 @@ def main() -> None:
     if mode in ("start-all", "start", "launch-pwa"):
         start_server_hidden()
         start_worker_hidden()
+        start_whatsapp_bridge_hidden()
     elif mode == "stop":
         stop_all_hidden()
     elif mode == "restart":
@@ -200,10 +235,12 @@ def main() -> None:
         time.sleep(1.0)
         start_server_hidden()
         start_worker_hidden()
+        start_whatsapp_bridge_hidden()
     elif mode == "status":
         srv = _is_port_open("127.0.0.1", PORT) or _is_process_running(r"manage\.py\s+runserver")
         wrk = _is_process_running(r"manage\.py\s+run_sync_worker")
-        print(f"server={srv} worker={wrk}")
+        brg = _is_port_open("127.0.0.1", BRIDGE_PORT) or _is_process_running(r"whatsapp-bridge[\\/]+index\.js")
+        print(f"server={srv} worker={wrk} bridge={brg}")
     if mode == "launch-pwa":
         open_pwa_window()
 

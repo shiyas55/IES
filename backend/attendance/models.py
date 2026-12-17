@@ -452,13 +452,27 @@ class AuditLog(models.Model):
 
 
 class WhatsAppConfig(models.Model):
+    PROVIDER_CLOUD = "CLOUD_API"
+    PROVIDER_BRIDGE = "QR_BRIDGE"
+    PROVIDER_CHOICES = [
+        (PROVIDER_BRIDGE, "Local WhatsApp QR Bridge"),
+        (PROVIDER_CLOUD, "Official Meta Cloud API"),
+    ]
+
     enabled = models.BooleanField(default=False)
+    provider = models.CharField(max_length=20, choices=PROVIDER_CHOICES, default=PROVIDER_CLOUD)
+    bridge_url = models.CharField(max_length=255, default="http://127.0.0.1:8787")
     api_version = models.CharField(max_length=20, default="v21.0")
     phone_number_id = models.CharField(max_length=100, blank=True, default="")
     # Stored only if entered via admin settings; never exposed in GET responses.
     access_token = models.TextField(blank=True, default="")
     recipients_json = models.JSONField(default=list, blank=True)
     daily_report_time = models.CharField(max_length=10, default="09:30")
+    weekly_enabled = models.BooleanField(default=False)
+    weekly_report_day = models.CharField(max_length=16, default="Friday")
+    weekly_report_time = models.CharField(max_length=10, default="15:00")
+    weekly_send_to_teachers = models.BooleanField(default=False)
+    weekly_attach_pdf = models.BooleanField(default=True)
     use_template = models.BooleanField(default=False)
     template_name = models.CharField(
         max_length=100, blank=True, default="daily_attendance_summary"

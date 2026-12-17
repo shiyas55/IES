@@ -1,32 +1,68 @@
 import React, { useEffect, useState } from "react";
-import { MessageSquare, Plus, Send, Trash2 } from "lucide-react";
+import { Calendar, CheckCircle2, MessageSquare, Plus, QrCode, RefreshCw, Send, Trash2, Unplug, Users } from "lucide-react";
 import { apiRequest } from "../api/client";
+
+const WEEK_DAYS = ["Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday"];
 
 export default function WhatsAppPage({ selectedDate, userRole }) {
   const [cfg, setCfg] = useState(null);
-  const [preview, setPreview] = useState("");
+  const [bridge, setBridge] = useState(null);
+  const [bridgeBusy, setBridgeBusy] = useState(false);
+  const [previewMode, setPreviewMode] = useState("weekly"); // "daily" | "weekly"
+  const [dailyPreview, setDailyPreview] = useState("");
+  const [weeklyPreview, setWeeklyPreview] = useState("");
   const todayIso = new Date().toLocaleDateString("en-CA");
   const [previewDate, setPreviewDate] = useState(selectedDate || todayIso);
   const [logs, setLogs] = useState([]);
+  const [employees, setEmployees] = useState([]);
   const [tokenInput, setTokenInput] = useState("");
   const [newName, setNewName] = useState("");
   const [newRole, setNewRole] = useState("Principal");
   const [newPhone, setNewPhone] = useState("");
   const [testPhone, setTestPhone] = useState("");
+  const [includeTeachersWeekly, setIncludeTeachersWeekly] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [sending, setSending] = useState(false);
   const [msgBanner, setMsgBanner] = useState("");
 
+  const loadBridge = () => {
+    apiRequest("/whatsapp/bridge/status/")
+      .then(setBridge)
+      .catch(() => {});
+  };
+
   const loadAll = () => {
-    apiRequest("/whatsapp/config/").then(setCfg).catch(() => {});
+    apiRequest("/whatsapp/config/")
+      .then((c) => {
+        setCfg(c);
+        setIncludeTeachersWeekly(Boolean(c.weekly_send_to_teachers));
+      })
+      .catch(() => {});
     apiRequest(`/whatsapp/preview/?date=${previewDate}`)
-      .then((res) => setPreview(res.message))
+      .then((res) => setDailyPreview(res.message))
+      .catch(() => {});
+    apiRequest(`/whatsapp/weekly-preview/?date=${previewDate}`)
+      .then((res) => setWeeklyPreview(res.message))
       .catch(() => {});
     apiRequest("/whatsapp/logs/").then(setLogs).catch(() => {});
+    apiRequest("/employees/").then((d) => setEmployees(d.results || d)).catch(() => {});
+    loadBridge();
   };
 
   useEffect(() => {
     loadAll();
   }, [previewDate]);
+
+  useEffect(() => {
+    if (!bridge || bridge.status === "CONNECTED" || bridge.status === "LOCAL_ONLY") {
+      return undefined;
+    }
+    if (bridge.status === "QR_READY" || bridge.status === "CONNECTING") {
+      const id = setInterval(loadBridge, 3000);
+      return () => clearInterval(id);
+    }
+    return undefined;
+  }, [bridge?.status]);
 
   if (!cfg) {
     return (
@@ -37,6 +73,7 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
   }
 
   const recipients = cfg.recipients_json || [];
+  const teachersWithPhone = employees.filter((e) => (e.phone_number || "").trim() !== "");
 
   const saveConfig = async (e) => {
     e.preventDefault();
@@ -45,9 +82,16 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
     try {
       const payload = {
         enabled: cfg.enabled,
+        provider: cfg.provider || "QR_BRIDGE",
+        bridge_url: cfg.bridge_url || "http://127.0.0.1:8787",
         api_version: cfg.api_version,
         phone_number_id: cfg.phone_number_id,
         daily_report_time: cfg.daily_report_time,
+        weekly_enabled: Boolean(cfg.weekly_enabled),
+        weekly_report_day: cfg.weekly_report_day || "Friday",
+        weekly_report_time: cfg.weekly_report_time || "15:00",
+        weekly_send_to_teachers: Boolean(cfg.weekly_send_to_teachers),
+        weekly_attach_pdf: Boolean(cfg.weekly_attach_pdf),
         use_template: cfg.use_template,
         template_name: cfg.template_name,
         template_language: cfg.template_language,
@@ -62,13 +106,44 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
         body: JSON.stringify(payload),
       });
       setCfg(updated);
+      setIncludeTeachersWeekly(Boolean(updated.weekly_send_to_teachers));
       setTokenInput("");
-      setMsgBanner("WhatsApp configuration saved securely.");
+      setMsgBanner("WhatsApp & Weekend Weekly Report settings saved.");
       loadAll();
     } catch (err) {
       alert(err.message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const connectBridge = async (forceFresh = false) => {
+    setBridgeBusy(true);
+    try {
+      const res = await apiRequest("/whatsapp/bridge/connect/", {
+        method: "POST",
+        body: JSON.stringify({ force_fresh: forceFresh }),
+      });
+      setBridge(res);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setBridgeBusy(false);
+    }
+  };
+
+  const disconnectBridge = async () => {
+    setBridgeBusy(true);
+    try {
+      const res = await apiRequest("/whatsapp/bridge/disconnect/", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      setBridge(res);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setBridgeBusy(false);
     }
   };
 
@@ -88,38 +163,149 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
   };
 
   const sendTest = async () => {
+    setSending(true);
     try {
       const log = await apiRequest("/whatsapp/send-test/", {
         method: "POST",
-        body: JSON.stringify({ phone: testPhone, date: previewDate }),
+        body: JSON.stringify({ phone: testPhone, date: previewDate, mode: previewMode }),
       });
       setMsgBanner(`Test message status: ${log.status} ${log.error_message || ""}`);
       loadAll();
     } catch (err) {
       alert(err.message);
+    } finally {
+      setSending(false);
     }
   };
 
   const sendDailyNow = async () => {
+    setSending(true);
     try {
       const res = await apiRequest("/whatsapp/send-daily/", {
         method: "POST",
         body: JSON.stringify({ date: previewDate }),
       });
-      setMsgBanner(`Dispatched to ${res.length} recipient(s).`);
+      const sentCount = res.filter((r) => r.status === "SENT").length;
+      setMsgBanner(`Daily report processed: ${sentCount}/${res.length} sent.`);
       loadAll();
     } catch (err) {
       alert(err.message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const sendWeeklyNow = async () => {
+    setSending(true);
+    try {
+      const res = await apiRequest("/whatsapp/send-weekly/", {
+        method: "POST",
+        body: JSON.stringify({ date: previewDate, include_teachers: includeTeachersWeekly }),
+      });
+      const sentCount = res.filter((r) => r.status === "SENT").length;
+      setMsgBanner(`Weekend weekly report processed: ${sentCount}/${res.length} sent.`);
+      loadAll();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSending(false);
     }
   };
 
   return (
     <div className="space-y-6">
-      <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-xs text-amber-900">
-        <b>Official WhatsApp Business Cloud API:</b> Automated messages remain{" "}
-        <b>{cfg.enabled ? "ENABLED" : "DISABLED"}</b> until you enter your Phone Number ID, Access Token
-        (or set <code>WHATSAPP_ACCESS_TOKEN</code> in <code>.env</code>), add authorized recipients, and
-        enable automation below.
+      {/* Top Status + QR Bridge Connect Card */}
+      <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <QrCode className="w-4 h-4 text-emerald-600" /> WhatsApp QR Bridge Connection
+            </h4>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Link WhatsApp once by scanning the QR code on the school PC — send daily & weekend weekly reports with PDF directly without Meta API charges.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border ${
+                bridge?.connected
+                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                  : bridge?.status === "QR_READY"
+                  ? "bg-amber-50 text-amber-800 border-amber-200"
+                  : "bg-slate-100 text-slate-700 border-slate-200"
+              }`}
+            >
+              {bridge?.connected ? (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5" /> Connected {bridge.phone ? `(+${bridge.phone})` : ""}
+                </>
+              ) : (
+                bridge?.status || "CHECKING"
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={loadBridge}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Refresh
+            </button>
+            {userRole === "ADMIN" && !bridge?.connected && bridge?.status !== "LOCAL_ONLY" && (
+              <button
+                type="button"
+                disabled={bridgeBusy}
+                onClick={() => connectBridge(false)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold"
+              >
+                <QrCode className="w-3.5 h-3.5" /> {bridgeBusy ? "Starting..." : "Connect / Show QR"}
+              </button>
+            )}
+            {userRole === "ADMIN" && bridge?.status !== "LOCAL_ONLY" && (
+              <>
+                <button
+                  type="button"
+                  disabled={bridgeBusy}
+                  onClick={() => connectBridge(true)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold"
+                >
+                  New QR
+                </button>
+                {bridge?.connected && (
+                  <button
+                    type="button"
+                    disabled={bridgeBusy}
+                    onClick={disconnectBridge}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold"
+                  >
+                    <Unplug className="w-3.5 h-3.5" /> Disconnect
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        {bridge?.qrDataUrl && !bridge?.connected && (
+          <div className="mt-4 p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-center gap-5">
+            <img
+              src={bridge.qrDataUrl}
+              alt="Scan WhatsApp QR Code"
+              className="w-52 h-52 rounded-lg border border-slate-300 bg-white p-2 shrink-0"
+            />
+            <div className="text-xs text-slate-700 space-y-1.5">
+              <div className="text-sm font-bold text-slate-900">Scan with WhatsApp on your phone:</div>
+              <p>1. Open <b>WhatsApp</b> on your phone → <b>Linked Devices</b>.</p>
+              <p>2. Tap <b>Link a Device</b> and scan this QR code.</p>
+              <p>3. This status refreshes automatically every 3 seconds once connected.</p>
+            </div>
+          </div>
+        )}
+
+        {bridge?.lastError && !bridge?.connected && (
+          <div className="mt-3 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+            {bridge.lastError}
+          </div>
+        )}
       </div>
 
       {msgBanner && (
@@ -130,9 +316,9 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
         <form onSubmit={saveConfig} className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <MessageSquare className="w-4 h-4 text-blue-600" /> Cloud API Settings
+              <MessageSquare className="w-4 h-4 text-blue-600" /> Delivery Mode & Schedule
             </h4>
             <label className="inline-flex items-center gap-2 text-xs font-semibold">
               <input
@@ -141,32 +327,21 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
                 onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })}
                 disabled={userRole !== "ADMIN"}
               />
-              Enable Daily Automation
+              Enable Automated Sending
             </label>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">Phone Number ID</label>
-              <input
-                type="text"
-                value={cfg.phone_number_id}
-                onChange={(e) => setCfg({ ...cfg, phone_number_id: e.target.value })}
-                placeholder="Meta Cloud Phone Number ID"
+              <label className="block text-xs font-semibold text-slate-600 mb-1">Sending Provider</label>
+              <select
+                value={cfg.provider || "QR_BRIDGE"}
+                onChange={(e) => setCfg({ ...cfg, provider: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Access Token ({cfg.has_access_token ? "Configured ✓" : "Not Set"})
-              </label>
-              <input
-                type="password"
-                value={tokenInput}
-                onChange={(e) => setTokenInput(e.target.value)}
-                placeholder={cfg.has_access_token ? "•••••••• (leave blank to keep)" : "Paste Meta token"}
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
-              />
+              >
+                <option value="QR_BRIDGE">WhatsApp QR Bridge (Local Scan)</option>
+                <option value="CLOUD_API">Official Meta Cloud API</option>
+              </select>
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1">Daily Schedule (24h)</label>
@@ -177,43 +352,126 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
               />
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">API Version</label>
-              <input
-                type="text"
-                value={cfg.api_version}
-                onChange={(e) => setCfg({ ...cfg, api_version: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
-              />
+          </div>
+
+          {/* Weekend Weekly Report Schedule */}
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-blue-600" /> Weekend Weekly Report Schedule
+              </span>
+              <label className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cfg.weekly_enabled)}
+                  onChange={(e) => setCfg({ ...cfg, weekly_enabled: e.target.checked })}
+                />
+                Enable Weekly Auto-Send
+              </label>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Weekend Day</label>
+                <select
+                  value={cfg.weekly_report_day || "Friday"}
+                  onChange={(e) => setCfg({ ...cfg, weekly_report_day: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
+                >
+                  {WEEK_DAYS.map((d) => (
+                    <option key={d} value={d}>{d}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Weekend Send Time (24h)</label>
+                <input
+                  type="time"
+                  value={cfg.weekly_report_time || "15:00"}
+                  onChange={(e) => setCfg({ ...cfg, weekly_report_time: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-4 text-xs">
+              <label className="inline-flex items-center gap-1.5 font-medium">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cfg.weekly_attach_pdf)}
+                  onChange={(e) => setCfg({ ...cfg, weekly_attach_pdf: e.target.checked })}
+                />
+                Attach Weekly PDF (QR Bridge)
+              </label>
+              <label className="inline-flex items-center gap-1.5 font-medium">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cfg.weekly_send_to_teachers)}
+                  onChange={(e) => setCfg({ ...cfg, weekly_send_to_teachers: e.target.checked })}
+                />
+                Also Send Each Teacher ({teachersWithPhone.length} numbers)
+              </label>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4 pt-1">
-            <label className="inline-flex items-center gap-2 text-xs font-medium">
-              <input
-                type="checkbox"
-                checked={cfg.use_template}
-                onChange={(e) => setCfg({ ...cfg, use_template: e.target.checked })}
-              />
-              Use Approved Template
-            </label>
-            {cfg.use_template && (
+          {cfg.provider === "CLOUD_API" ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Phone Number ID</label>
+                <input
+                  type="text"
+                  value={cfg.phone_number_id}
+                  onChange={(e) => setCfg({ ...cfg, phone_number_id: e.target.value })}
+                  placeholder="Meta Cloud Phone Number ID"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Access Token ({cfg.has_access_token ? "Configured ✓" : "Not Set"})
+                </label>
+                <input
+                  type="password"
+                  value={tokenInput}
+                  onChange={(e) => setTokenInput(e.target.value)}
+                  placeholder={cfg.has_access_token ? "•••••••• (leave blank to keep)" : "Paste Meta token"}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
+                />
+              </div>
+              <div className="sm:col-span-2 flex flex-wrap items-center gap-4">
+                <label className="inline-flex items-center gap-2 text-xs font-medium">
+                  <input
+                    type="checkbox"
+                    checked={cfg.use_template}
+                    onChange={(e) => setCfg({ ...cfg, use_template: e.target.checked })}
+                  />
+                  Use Approved Template
+                </label>
+                {cfg.use_template && (
+                  <input
+                    type="text"
+                    value={cfg.template_name}
+                    onChange={(e) => setCfg({ ...cfg, template_name: e.target.value })}
+                    placeholder="Template name"
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                  />
+                )}
+              </div>
+            </div>
+          ) : (
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">Local Bridge URL</label>
               <input
                 type="text"
-                value={cfg.template_name}
-                onChange={(e) => setCfg({ ...cfg, template_name: e.target.value })}
-                placeholder="Template name"
-                className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                value={cfg.bridge_url || "http://127.0.0.1:8787"}
+                onChange={(e) => setCfg({ ...cfg, bridge_url: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono"
               />
-            )}
-          </div>
+            </div>
+          )}
 
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">
-              Message Template
-            </label>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Daily Message Template</label>
             <textarea
-              rows={8}
+              rows={6}
               value={cfg.message_template}
               onChange={(e) => setCfg({ ...cfg, message_template: e.target.value })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-xs"
@@ -222,9 +480,33 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
 
           {/* Recipients */}
           <div className="space-y-2">
-            <label className="block text-xs font-semibold text-slate-600">
-              Authorized Recipients (Principal / Administrators)
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="block text-xs font-semibold text-slate-600">
+                Authorized Recipients (Principal / Administrators)
+              </label>
+              {teachersWithPhone.length > 0 && (
+                <select
+                  defaultValue=""
+                  onChange={(e) => {
+                    const emp = teachersWithPhone.find((x) => String(x.id) === e.target.value);
+                    if (emp) {
+                      setNewName(emp.full_name);
+                      setNewPhone(emp.phone_number);
+                      setNewRole("Teacher");
+                    }
+                    e.target.value = "";
+                  }}
+                  className="px-2 py-1 rounded border border-slate-300 text-[11px]"
+                >
+                  <option value="">+ Quick-fill from Teachers ({teachersWithPhone.length})</option>
+                  {teachersWithPhone.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.full_name} ({emp.phone_number})
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
             <div className="flex flex-wrap gap-2">
               <input
                 type="text"
@@ -237,7 +519,7 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
                 type="text"
                 value={newPhone}
                 onChange={(e) => setNewPhone(e.target.value)}
-                placeholder="9198XXXXXXXX"
+                placeholder="9496XXXXXX"
                 className="px-2.5 py-1.5 rounded border border-slate-300 text-xs w-36"
               />
               <button
@@ -248,6 +530,7 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
                 <Plus className="w-3.5 h-3.5" /> Add
               </button>
             </div>
+
             <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
               {recipients.map((rec, idx) => (
                 <div key={idx} className="px-3 py-2 flex items-center justify-between text-xs">
@@ -283,8 +566,27 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
         {/* Preview + Manual Send */}
         <div className="space-y-6">
           <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
-            <div className="flex items-center justify-between">
-              <h4 className="text-sm font-bold text-slate-900">Daily Report Message Preview</h4>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-lg text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode("weekly")}
+                  className={`px-3 py-1 rounded-md ${
+                    previewMode === "weekly" ? "bg-white text-blue-700 shadow-sm" : "text-slate-600"
+                  }`}
+                >
+                  Weekend Weekly Report
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode("daily")}
+                  className={`px-3 py-1 rounded-md ${
+                    previewMode === "daily" ? "bg-white text-blue-700 shadow-sm" : "text-slate-600"
+                  }`}
+                >
+                  Daily Report
+                </button>
+              </div>
               <input
                 type="date"
                 value={previewDate}
@@ -292,33 +594,56 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
                 className="px-2.5 py-1 rounded border border-slate-300 text-xs"
               />
             </div>
-            <pre className="p-4 rounded-lg bg-slate-900 text-emerald-300 font-mono text-xs whitespace-pre-wrap leading-relaxed">
-              {preview}
+
+            <pre className="p-4 rounded-lg bg-slate-900 text-emerald-300 font-mono text-xs whitespace-pre-wrap leading-relaxed max-h-80 overflow-y-auto">
+              {previewMode === "weekly" ? weeklyPreview : dailyPreview}
             </pre>
 
             {userRole === "ADMIN" && (
-              <div className="flex flex-wrap items-center gap-2 pt-2">
-                <input
-                  type="text"
-                  value={testPhone}
-                  onChange={(e) => setTestPhone(e.target.value)}
-                  placeholder="Test phone (e.g. 9198...)"
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
-                />
-                <button
-                  type="button"
-                  onClick={sendTest}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold"
-                >
-                  <Send className="w-3.5 h-3.5" /> Send Test
-                </button>
-                <button
-                  type="button"
-                  onClick={sendDailyNow}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
-                >
-                  <Send className="w-3.5 h-3.5" /> Send Daily Report
-                </button>
+              <div className="space-y-2.5 pt-2">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={includeTeachersWeekly}
+                    onChange={(e) => setIncludeTeachersWeekly(e.target.checked)}
+                  />
+                  <Users className="w-3.5 h-3.5 text-slate-500" />
+                  Include individual teacher weekly reports ({teachersWithPhone.length} teachers with phone numbers)
+                </label>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={testPhone}
+                    onChange={(e) => setTestPhone(e.target.value)}
+                    placeholder="Test mobile (e.g. 9496XXXXXX)"
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={sending}
+                    onClick={sendTest}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 disabled:opacity-60 text-white text-xs font-semibold"
+                  >
+                    <Send className="w-3.5 h-3.5" /> Send Test
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sending}
+                    onClick={sendDailyNow}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold"
+                  >
+                    <Send className="w-3.5 h-3.5" /> Send Daily
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sending}
+                    onClick={sendWeeklyNow}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-semibold"
+                  >
+                    <Send className="w-3.5 h-3.5" /> Send Weekly Report
+                  </button>
+                </div>
               </div>
             )}
           </div>

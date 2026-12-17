@@ -117,7 +117,12 @@ from integrations.essl_device import test_essl_connection
 from attendance.management.commands.run_sync_worker import get_active_sync_interval_minutes
 from attendance.services.whatsapp_service import (
     compose_daily_attendance_message,
+    compose_weekly_attendance_message,
+    connect_whatsapp_bridge,
+    disconnect_whatsapp_bridge,
+    get_whatsapp_bridge_status,
     send_daily_reports_to_recipients,
+    send_weekly_reports,
     send_whatsapp_message,
 )
 from integrations.smartoffice_reader import probe_smartoffice_status
@@ -499,6 +504,17 @@ class EmployeeViewSet(viewsets.ModelViewSet):
                 | Q(department__name__icontains=search)
             )
         return qs.order_by("department__name", "full_name")
+
+    def perform_update(self, serializer):
+        emp = serializer.save()
+        enqueue_entities("EMPLOYEE", [emp.id])
+        _record_audit(
+            self.request,
+            "UPDATE_EMPLOYEE",
+            "Employee",
+            str(emp.id),
+            f"Updated staff {emp.employee_code} ({emp.full_name}), phone='{emp.phone_number}'.",
+        )
 
 
 @api_view(["GET"])
@@ -1057,6 +1073,7 @@ def whatsapp_preview_view(request):
 @api_view(["POST"])
 @permission_classes([IsAdminRole])
 def whatsapp_send_test_view(request):
+    cfg = WhatsAppConfig.get_solo()
     phone = (request.data.get("phone") or "").strip()
     name = (request.data.get("name") or "Test Recipient").strip()
     latest = AttendanceRecord.objects.order_by("-attendance_date").first()
@@ -1064,13 +1081,18 @@ def whatsapp_send_test_view(request):
         request.data.get("date"),
         fallback=latest.attendance_date if latest else timezone.localdate(),
     )
-    msg, _ = compose_daily_attendance_message(target_date)
+    mode = (request.data.get("mode") or "daily").lower()
+    if mode == "weekly":
+        msg, _ = compose_weekly_attendance_message(target_date)
+    else:
+        msg, _ = compose_daily_attendance_message(target_date)
     log = send_whatsapp_message(
         recipient_name=name,
         recipient_phone=phone,
         message_text=msg,
         report_date=target_date,
         message_type="TEST",
+        force_manual=(getattr(cfg, "provider", "CLOUD_API") == "QR_BRIDGE"),
     )
     _record_audit(
         request,
@@ -1085,12 +1107,16 @@ def whatsapp_send_test_view(request):
 @api_view(["POST"])
 @permission_classes([IsAdminRole])
 def whatsapp_send_daily_view(request):
+    cfg = WhatsAppConfig.get_solo()
     latest = AttendanceRecord.objects.order_by("-attendance_date").first()
     target_date = _parse_date_param(
         request.data.get("date"),
         fallback=latest.attendance_date if latest else timezone.localdate(),
     )
-    logs = send_daily_reports_to_recipients(target_date)
+    logs = send_daily_reports_to_recipients(
+        target_date,
+        force_manual=(getattr(cfg, "provider", "CLOUD_API") == "QR_BRIDGE"),
+    )
     _record_audit(
         request,
         "WHATSAPP_DAILY_SEND",
@@ -1099,6 +1125,84 @@ def whatsapp_send_daily_view(request):
         f"Dispatched daily WhatsApp summary for {target_date} to {len(logs)} recipient(s).",
     )
     return Response(WhatsAppDeliveryLogSerializer(logs, many=True).data)
+
+
+@api_view(["GET"])
+@permission_classes([IsNotReportViewer])
+def whatsapp_weekly_preview_view(request):
+    latest = AttendanceRecord.objects.order_by("-attendance_date").first()
+    target_date = _parse_date_param(
+        request.query_params.get("date"),
+        fallback=latest.attendance_date if latest else timezone.localdate(),
+    )
+    msg, stats = compose_weekly_attendance_message(target_date)
+    return Response({"message": msg, "stats": stats})
+
+
+@api_view(["POST"])
+@permission_classes([IsAdminRole])
+def whatsapp_send_weekly_view(request):
+    cfg = WhatsAppConfig.get_solo()
+    latest = AttendanceRecord.objects.order_by("-attendance_date").first()
+    target_date = _parse_date_param(
+        request.data.get("date"),
+        fallback=latest.attendance_date if latest else timezone.localdate(),
+    )
+    include_teachers = request.data.get("include_teachers")
+    if include_teachers is not None:
+        include_teachers = bool(include_teachers)
+    logs = send_weekly_reports(
+        target_date,
+        include_teachers=include_teachers,
+        force_manual=(getattr(cfg, "provider", "CLOUD_API") == "QR_BRIDGE"),
+    )
+    _record_audit(
+        request,
+        "WHATSAPP_WEEKLY_SEND",
+        "WhatsAppDeliveryLog",
+        target_date.isoformat(),
+        f"Dispatched weekend weekly report ending {target_date} to {len(logs)} recipient(s).",
+    )
+    return Response(WhatsAppDeliveryLogSerializer(logs, many=True).data)
+
+
+@api_view(["GET"])
+@permission_classes([IsNotReportViewer])
+def whatsapp_bridge_status_view(request):
+    cfg = WhatsAppConfig.get_solo()
+    return Response(get_whatsapp_bridge_status(cfg))
+
+
+@api_view(["POST"])
+@permission_classes([IsAdminRole])
+def whatsapp_bridge_connect_view(request):
+    if os.getenv("VERCEL"):
+        return Response(
+            {"ok": False, "error": "WhatsApp QR Bridge runs on the local school PC."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    try:
+        from service_runner import start_whatsapp_bridge_hidden
+
+        start_whatsapp_bridge_hidden()
+        _time.sleep(0.8)
+    except Exception:
+        pass
+    cfg = WhatsAppConfig.get_solo()
+    force_fresh = bool(request.data.get("force_fresh", False))
+    return Response(connect_whatsapp_bridge(cfg, force_fresh=force_fresh))
+
+
+@api_view(["POST"])
+@permission_classes([IsAdminRole])
+def whatsapp_bridge_disconnect_view(request):
+    if os.getenv("VERCEL"):
+        return Response(
+            {"ok": False, "error": "WhatsApp QR Bridge runs on the local school PC."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    cfg = WhatsAppConfig.get_solo()
+    return Response(disconnect_whatsapp_bridge(cfg))
 
 
 @api_view(["GET"])

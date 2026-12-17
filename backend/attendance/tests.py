@@ -61,6 +61,8 @@ from attendance.services.sync_service import import_from_excel, sync_from_smarto
 from integrations.essl_device import fetch_from_essl_device
 from attendance.services.whatsapp_service import (
     compose_daily_attendance_message,
+    compose_weekly_attendance_message,
+    send_weekly_reports,
     send_whatsapp_message,
 )
 from integrations.excel_importer import parse_detailed_attendance_excel
@@ -404,6 +406,32 @@ class SecurityAndWhatsAppTests(TestCase):
             sent = send_whatsapp_message("Principal", "919999999999", msg, date(2026, 12, 14))
         self.assertEqual(sent.status, WhatsAppDeliveryLog.STATUS_SENT)
         self.assertEqual(sent.provider_message_id, "wamid.test123")
+
+        # Weekend weekly summary + QR bridge mocked delivery (auto-prepends 91 for 10-digit numbers)
+        self.emp.phone_number = "9496841165"
+        self.emp.save()
+        wk_msg, wk_stats = compose_weekly_attendance_message(date(2026, 12, 14))
+        self.assertIn("WEEKEND WEEKLY ATTENDANCE REPORT", wk_msg)
+        self.assertEqual(wk_stats["absent"], 1)
+
+        cfg.provider = WhatsAppConfig.PROVIDER_BRIDGE
+        cfg.recipients_json = [{"name": "Principal", "role": "Principal", "phone": "9037432353", "active": True}]
+        cfg.weekly_send_to_teachers = True
+        cfg.weekly_attach_pdf = True
+        cfg.save()
+
+        bridge_resp = MagicMock()
+        bridge_resp.status_code = 200
+        bridge_resp.content = b'{"ok": true, "messageId": "qr.msg.1"}'
+        bridge_resp.json.return_value = {"ok": True, "messageId": "qr.msg.1"}
+        with patch("attendance.services.whatsapp_service.requests.post", return_value=bridge_resp):
+            wk_logs = send_weekly_reports(date(2026, 12, 14))
+        self.assertEqual(len(wk_logs), 2)
+        self.assertTrue(all(l.status == WhatsAppDeliveryLog.STATUS_SENT for l in wk_logs))
+        self.assertEqual({l.recipient_phone for l in wk_logs}, {"919037432353", "919496841165"})
+
+        self.client.force_authenticate(user=self.admin)
+        self.assertEqual(self.client.get("/api/whatsapp/weekly-preview/?date=2026-12-14").status_code, 200)
 
 
 class DeterministicRulesAndSyncRegressionTests(TestCase):
