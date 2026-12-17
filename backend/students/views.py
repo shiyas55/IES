@@ -10,6 +10,7 @@ import re
 from datetime import date, datetime
 from pathlib import Path
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from django.http import FileResponse, HttpResponse
@@ -1052,3 +1053,143 @@ def student_photo_view(request, pk):
         return Response({"detail": "Photo file missing on local disk."}, status=404)
     ctype, _ = mimetypes.guess_type(str(target_file))
     return FileResponse(open(target_file, "rb"), content_type=ctype or "image/jpeg")
+
+
+def _update_local_env_vars(updates: dict[str, str]) -> None:
+    env_path = Path(settings.PROJECT_ROOT) / ".env"
+    existing_lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+    remaining = dict(updates)
+    out_lines: list[str] = []
+    for line in existing_lines:
+        if "=" in line and not line.lstrip().startswith("#"):
+            k = line.split("=", 1)[0].strip()
+            if k in remaining:
+                out_lines.append(f"{k}={remaining.pop(k)}")
+                continue
+        out_lines.append(line)
+    for k, v in remaining.items():
+        out_lines.append(f"{k}={v}")
+    env_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+
+
+@api_view(["GET", "POST"])
+@permission_classes([IsStudentAdmin])
+def gjschool_sync_config_view(request):
+    """Inspect, test, or save read-only e-School SQL Server (OFFICE2\\GJ) sync settings."""
+    if os.getenv("VERCEL"):
+        return Response({"supported": False, "detail": "Local school PC network connector only."}, status=400)
+
+    from integrations.gjschool_reader import probe_gjschool_connection
+
+    if request.method == "GET":
+        last_log = (
+            StudentImportLog.objects.filter(file_name__startswith="GJSCHOOL:")
+            .order_by("-created_at")
+            .first()
+        )
+        return Response(
+            {
+                "supported": True,
+                "enabled": bool(getattr(settings, "GJSCHOOL_SYNC_ENABLED", False)),
+                "server": getattr(settings, "GJSCHOOL_SQL_SERVER", r"192.168.1.140,49721"),
+                "database": getattr(settings, "GJSCHOOL_SQL_DATABASE", "SCHOOL2627"),
+                "user": getattr(settings, "GJSCHOOL_SQL_USER", ""),
+                "has_password": bool(getattr(settings, "GJSCHOOL_SQL_PASSWORD", "")),
+                "photos_dir": getattr(settings, "GJSCHOOL_PHOTOS_DIR", r"\\Office2\d\GJSOFTWARES\GJSCHOOL\DATA\linkedFiles"),
+                "interval_minutes": int(getattr(settings, "GJSCHOOL_SYNC_INTERVAL_MINUTES", 10) or 10),
+                "last_import": StudentImportLogSerializer(last_log).data if last_log else None,
+            }
+        )
+
+    action = (request.data.get("action") or "save").lower()
+    server = str(request.data.get("server") or getattr(settings, "GJSCHOOL_SQL_SERVER", r"192.168.1.140,49721")).strip()
+    database = str(request.data.get("database") or getattr(settings, "GJSCHOOL_SQL_DATABASE", "SCHOOL2627")).strip()
+    user = str(request.data.get("user") if "user" in request.data else getattr(settings, "GJSCHOOL_SQL_USER", "")).strip()
+    raw_pwd = request.data.get("password")
+    password = str(raw_pwd) if (raw_pwd is not None and str(raw_pwd) != "") else getattr(settings, "GJSCHOOL_SQL_PASSWORD", "")
+    photos_dir = str(request.data.get("photos_dir") or getattr(settings, "GJSCHOOL_PHOTOS_DIR", r"\\Office2\d\GJSOFTWARES\GJSCHOOL\DATA\linkedFiles")).strip()
+    enabled = bool(request.data.get("enabled", getattr(settings, "GJSCHOOL_SYNC_ENABLED", False)))
+    interval_minutes = max(1, min(1440, int(request.data.get("interval_minutes") or getattr(settings, "GJSCHOOL_SYNC_INTERVAL_MINUTES", 10) or 10)))
+
+    if action == "test":
+        res = probe_gjschool_connection(server=server, database=database, user=user, password=password)
+        return Response(res)
+
+    updates = {
+        "GJSCHOOL_SYNC_ENABLED": "True" if enabled else "False",
+        "GJSCHOOL_SQL_SERVER": server,
+        "GJSCHOOL_SQL_DATABASE": database,
+        "GJSCHOOL_SQL_USER": user,
+        "GJSCHOOL_PHOTOS_DIR": photos_dir,
+        "GJSCHOOL_SYNC_INTERVAL_MINUTES": str(interval_minutes),
+    }
+    if raw_pwd is not None and str(raw_pwd) != "":
+        updates["GJSCHOOL_SQL_PASSWORD"] = str(raw_pwd)
+    _update_local_env_vars(updates)
+
+    settings.GJSCHOOL_SYNC_ENABLED = enabled
+    settings.GJSCHOOL_SQL_SERVER = server
+    settings.GJSCHOOL_SQL_DATABASE = database
+    settings.GJSCHOOL_SQL_USER = user
+    settings.GJSCHOOL_SQL_PASSWORD = password
+    settings.GJSCHOOL_PHOTOS_DIR = photos_dir
+    settings.GJSCHOOL_SYNC_INTERVAL_MINUTES = interval_minutes
+
+    _audit(
+        request,
+        "UPDATE_GJSCHOOL_CONFIG",
+        "GJSchoolSync",
+        database,
+        f"Updated e-School read-only sync config (server={server}, db={database}, enabled={enabled}).",
+    )
+    return Response(
+        {
+            "ok": True,
+            "enabled": enabled,
+            "server": server,
+            "database": database,
+            "user": user,
+            "has_password": bool(password),
+            "photos_dir": photos_dir,
+            "interval_minutes": interval_minutes,
+        }
+    )
+
+
+@api_view(["POST"])
+@permission_classes([IsStudentAdmin])
+def gjschool_sync_now_view(request):
+    """Trigger immediate read-only student sync from OFFICE2\\GJ (SCHOOL2627)."""
+    if os.getenv("VERCEL"):
+        return Response({"ok": False, "detail": "Local school PC network connector only."}, status=400)
+
+    from students.services.gjschool_sync_service import sync_students_from_gjschool
+
+    year_name = str(request.data.get("academic_year") or "2026-27").strip()
+    sync_photos = bool(request.data.get("sync_photos", True))
+    server = str(request.data.get("server") or getattr(settings, "GJSCHOOL_SQL_SERVER", "")).strip() or None
+    database = str(request.data.get("database") or getattr(settings, "GJSCHOOL_SQL_DATABASE", "")).strip() or None
+    user = str(request.data.get("user") or getattr(settings, "GJSCHOOL_SQL_USER", "")).strip() or None
+    raw_pwd = request.data.get("password")
+    password = str(raw_pwd) if (raw_pwd is not None and str(raw_pwd) != "") else None
+
+    try:
+        res = sync_students_from_gjschool(
+            academic_year_name=year_name,
+            server=server,
+            database=database,
+            user=user,
+            password=password,
+            sync_photos=sync_photos,
+            actor=request.user,
+        )
+        _audit(
+            request,
+            "GJSCHOOL_LIVE_SYNC",
+            "Student",
+            database or "SCHOOL2627",
+            f"Synced students from e-School: fetched={res['total_fetched']}, created={res['created_count']}, updated={res['updated_count']}, photos={res['photos_synced']}.",
+        )
+        return Response(res)
+    except Exception as exc:
+        return Response({"ok": False, "error": str(exc)}, status=400)

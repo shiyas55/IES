@@ -199,6 +199,7 @@ class Command(BaseCommand):
         logger.info("IES Silent Background Attendance Worker started (PID=%s, once=%s)", os.getpid(), once_mode)
 
         last_smartoffice_ts = 0.0
+        last_gjschool_ts = 0.0
         last_cloud_pull_ts = 0.0
         last_device_fetch_at = None
         last_cloud_sync_at = None
@@ -259,6 +260,26 @@ class Command(BaseCommand):
                         if not cycle_error:
                             cycle_error = str(exc)
                         logger.exception("SmartOffice MDB supplemental sync error")
+
+                # 2b) Read-only e-School Solutions (OFFICE2\GJ -> SCHOOL2627) student live sync
+                gjschool_interval = max(
+                    60,
+                    int(getattr(settings, "GJSCHOOL_SYNC_INTERVAL_MINUTES", 10) or 10) * 60,
+                )
+                if (
+                    not once_mode
+                    and getattr(settings, "GJSCHOOL_SYNC_ENABLED", False)
+                    and getattr(settings, "GJSCHOOL_SQL_USER", "")
+                    and (now_epoch - last_gjschool_ts >= gjschool_interval)
+                ):
+                    try:
+                        from students.services.gjschool_sync_service import sync_students_from_gjschool
+
+                        sync_students_from_gjschool()
+                        last_gjschool_ts = now_epoch
+                    except Exception as exc:
+                        last_gjschool_ts = now_epoch
+                        logger.warning("e-School student live sync error: %s", exc)
 
                 # 3) Automatic checkout recovery & today 18:00 check
                 try:

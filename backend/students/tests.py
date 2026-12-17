@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
+import tempfile
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
@@ -364,4 +366,76 @@ class StudentCSVAndDatabaseTests(TestCase):
             self.assertGreaterEqual(scan_resp.json()["matched_students"], 1)
             stu.refresh_from_db()
             self.assertEqual(stu.photo_filename, "01. Eshal OP.jpg")
+
+
+class GJSchoolStudentSyncTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = User.objects.create_superuser("adm_gj", "adm_gj@test.local", "StrongPass123!")
+        UserProfile.objects.create(user=self.admin, role=UserProfile.ROLE_ADMIN)
+        self.teacher = User.objects.create_user("tr_gj", "tr_gj@test.local", "StrongPass123!")
+        UserProfile.objects.create(user=self.teacher, role=UserProfile.ROLE_TEACHER)
+
+    def test_gjschool_readonly_sync_photos_and_preserves_existing_whatsapp(self):
+        from integrations.gjschool_reader import GJSchoolSnapshot
+        from students.models import StudentPhotoConfig
+        from students.services.gjschool_sync_service import sync_students_from_gjschool
+
+        snap = GJSchoolSnapshot(
+            server="192.168.1.140,49721",
+            database="SCHOOL2627",
+            student_table="dbo.Students",
+            students=[
+                {
+                    "source_student_id": "102",
+                    "sl_no": 1,
+                    "admission_number": "102",
+                    "full_name": "Amina K",
+                    "gender": "Girls",
+                    "course_raw": "Std-V",
+                    "division_raw": "A",
+                    "roll_number": "1",
+                    "fathers_name": "Kareem",
+                    "guardian_mobile_no": "9496000001",
+                    "status": "ACTIVE",
+                }
+            ],
+        )
+
+        with tempfile.TemporaryDirectory() as src_dir, tempfile.TemporaryDirectory() as dst_dir:
+            with open(Path(src_dir) / "102", "wb") as fp:
+                fp.write(b"\xff\xd8\xff\xe0\x00\x10JFIFfake")
+
+            cfg = StudentPhotoConfig.get_solo()
+            cfg.folder_path = dst_dir
+            cfg.save()
+
+            with self.settings(GJSCHOOL_PHOTOS_DIR=src_dir):
+                with patch("students.services.gjschool_sync_service.fetch_gjschool_students_snapshot", return_value=snap):
+                    with patch("students.services.gjschool_sync_service.sync_lightweight_students_to_supabase", return_value={"ok": True}):
+                        res1 = sync_students_from_gjschool()
+                        stu = Student.objects.get(admission_number="102")
+                        self.assertEqual(res1["created_count"], 1)
+                        self.assertEqual(res1["photos_synced"], 1)
+                        self.assertEqual(stu.current_class.name, "Class 5")
+                        self.assertEqual(stu.division.name, "A")
+                        self.assertEqual(stu.photo_filename, "102.jpg")
+
+                        # Preserve manually opted-in WhatsApp number on subsequent re-sync
+                        stu.whatsapp_number = "9876543210"
+                        stu.whatsapp_consent = True
+                        stu.save()
+                        res2 = sync_students_from_gjschool()
+                        stu.refresh_from_db()
+                        self.assertEqual(res2["created_count"], 0)
+                        self.assertEqual(stu.whatsapp_number, "9876543210")
+                        self.assertTrue(stu.whatsapp_consent)
+
+        self.client.force_authenticate(user=self.teacher)
+        self.assertEqual(self.client.get("/api/students/gjschool/").status_code, 403)
+        self.client.force_authenticate(user=self.admin)
+        resp = self.client.get("/api/students/gjschool/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("database", resp.json())
+
 

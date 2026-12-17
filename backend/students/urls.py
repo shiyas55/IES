@@ -22,6 +22,8 @@ urlpatterns = [
     path("photo-config/scan/", views.student_photo_scan_view, name="students-photo-scan"),
     path("photo-config/browse/", views.student_photo_browse_view, name="students-photo-browse"),
     path("photo-config/upload-folder/", views.student_photo_bulk_upload_view, name="students-photo-upload-folder"),
+    path("gjschool/", views.gjschool_sync_config_view, name="students-gjschool-config"),
+    path("gjschool/sync/", views.gjschool_sync_now_view, name="students-gjschool-sync"),
     path("<uuid:pk>/photo/", views.student_photo_view, name="students-photo"),
     path("<uuid:pk>/", views.student_detail_view, name="students-detail"),
 ]

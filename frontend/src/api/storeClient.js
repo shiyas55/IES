@@ -82,6 +82,23 @@ export const studentsApi = {
       method: "POST",
       body: formData,
     }),
+  gjschoolConfig: () => apiRequest("/students/gjschool/"),
+  saveGjschoolConfig: (data) =>
+    apiRequest("/students/gjschool/", {
+      method: "POST",
+      body: JSON.stringify({ ...data, action: "save" }),
+    }),
+  testGjschool: (data) =>
+    apiRequest("/students/gjschool/", {
+      method: "POST",
+      body: JSON.stringify({ ...data, action: "test" }),
+    }),
+  syncGjschoolNow: (data = {}) =>
+    apiRequest("/students/gjschool/sync/", {
+      method: "POST",
+      body: JSON.stringify(data),
+      timeoutMs: 120000,
+    }),
 };
 
 export const storeApi = {

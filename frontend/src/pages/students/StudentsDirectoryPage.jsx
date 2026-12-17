@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Download, Eye, FileSpreadsheet, FolderOpen, Plus, Search, Upload, Users, X } from "lucide-react";
+import { Database, Download, Eye, FileSpreadsheet, FolderOpen, Plus, RefreshCw, Search, Upload, Users, X } from "lucide-react";
 import { formatINRCompact, storeApi, studentsApi } from "../../api/storeClient";
 import ReceiptPrintModal from "../../components/ReceiptPrintModal";
 import StudentAvatar from "../../components/StudentAvatar";
@@ -64,6 +64,20 @@ export default function StudentsDirectoryPage({ userRole, isSuperAdmin = false, 
   const [showPhotoCfg, setShowPhotoCfg] = useState(false);
   const [photoCfg, setPhotoCfg] = useState({ folder_path: "", resolved_path: "", available: true });
   const [photoTick, setPhotoTick] = useState(0);
+  const [showGjModal, setShowGjModal] = useState(false);
+  const [gjCfg, setGjCfg] = useState({
+    enabled: false,
+    server: "192.168.1.140,49721",
+    database: "SCHOOL2627",
+    user: "",
+    password: "",
+    has_password: false,
+    photos_dir: "\\\\Office2\\d\\GJSOFTWARES\\GJSCHOOL\\DATA\\linkedFiles",
+    interval_minutes: 10,
+    last_import: null,
+  });
+  const [gjTestRes, setGjTestRes] = useState(null);
+  const [gjBusy, setGjBusy] = useState(false);
   const [banner, setBanner] = useState("");
 
   const loadMeta = async () => {
@@ -260,6 +274,21 @@ export default function StudentsDirectoryPage({ userRole, isSuperAdmin = false, 
           )}
           {isAdmin && (
             <>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowGjModal(true);
+                  setGjTestRes(null);
+                  studentsApi
+                    .gjschoolConfig()
+                    .then((c) => setGjCfg((prev) => ({ ...prev, ...c, password: "" })))
+                    .catch(() => {});
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-800 font-semibold rounded-sm"
+              >
+                <Database className="w-3.5 h-3.5" />
+                e-School Live Sync
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1040,6 +1069,189 @@ export default function StudentsDirectoryPage({ userRole, isSuperAdmin = false, 
                 </div>
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {showGjModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-300 rounded-sm w-full max-w-lg p-4 space-y-3">
+            <div className="flex justify-between items-center border-b border-slate-200 pb-2">
+              <div className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <Database className="w-4 h-4 text-blue-700" /> e-School Live Sync (OFFICE2\GJ — Read Only)
+              </div>
+              <button type="button" onClick={() => setShowGjModal(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600">
+              Reads <b>strictly read-only</b> from <code className="bg-slate-100 px-1">SCHOOL2627</code> on Office2 into your local PC database &amp; lightweight Supabase sync without changing anything in e-School or Attendance.
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <div>
+                <label className="block font-semibold mb-1">SQL Server Host / Port</label>
+                <input
+                  type="text"
+                  value={gjCfg.server}
+                  onChange={(e) => setGjCfg({ ...gjCfg, server: e.target.value })}
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Database Name</label>
+                <input
+                  type="text"
+                  value={gjCfg.database}
+                  onChange={(e) => setGjCfg({ ...gjCfg, database: e.target.value })}
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">SQL Username</label>
+                <input
+                  type="text"
+                  value={gjCfg.user}
+                  onChange={(e) => setGjCfg({ ...gjCfg, user: e.target.value })}
+                  placeholder="e.g. ies_reader or sa"
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">
+                  SQL Password {gjCfg.has_password ? "(Saved ✓)" : ""}
+                </label>
+                <input
+                  type="password"
+                  value={gjCfg.password}
+                  onChange={(e) => setGjCfg({ ...gjCfg, password: e.target.value })}
+                  placeholder={gjCfg.has_password ? "•••• (blank to keep)" : "Enter SQL password"}
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-sm font-mono"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-semibold mb-1">Photos Source Folder (linkedFiles)</label>
+                <input
+                  type="text"
+                  value={gjCfg.photos_dir}
+                  onChange={(e) => setGjCfg({ ...gjCfg, photos_dir: e.target.value })}
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-sm font-mono"
+                />
+              </div>
+              <div className="flex items-center gap-2 pt-1">
+                <input
+                  id="gjEnabled"
+                  type="checkbox"
+                  checked={Boolean(gjCfg.enabled)}
+                  onChange={(e) => setGjCfg({ ...gjCfg, enabled: e.target.checked })}
+                />
+                <label htmlFor="gjEnabled" className="font-semibold">
+                  Auto Live Sync in Background
+                </label>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Interval (minutes)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={1440}
+                  value={gjCfg.interval_minutes}
+                  onChange={(e) => setGjCfg({ ...gjCfg, interval_minutes: Number(e.target.value) })}
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-sm"
+                />
+              </div>
+            </div>
+
+            {gjCfg.last_import && (
+              <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-sm px-2.5 py-1.5">
+                Last sync: <b>{new Date(gjCfg.last_import.created_at).toLocaleString()}</b> — Created{" "}
+                {gjCfg.last_import.created_count}, Updated {gjCfg.last_import.updated_count}
+              </div>
+            )}
+
+            {gjTestRes && (
+              <div
+                className={`text-xs p-2.5 rounded-sm border ${
+                  gjTestRes.ok
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                    : "bg-red-50 border-red-200 text-red-800"
+                }`}
+              >
+                {gjTestRes.ok
+                  ? `Connected! Detected table ${gjTestRes.student_table || "—"} (${gjTestRes.student_row_count} rows).`
+                  : `Connection failed: ${gjTestRes.error}`}
+              </div>
+            )}
+
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                disabled={gjBusy}
+                onClick={async () => {
+                  setGjBusy(true);
+                  try {
+                    const res = await studentsApi.testGjschool(gjCfg);
+                    setGjTestRes(res);
+                  } catch (err) {
+                    setGjTestRes({ ok: false, error: err.message });
+                  } finally {
+                    setGjBusy(false);
+                  }
+                }}
+                className="px-3 py-1.5 border border-slate-300 rounded-sm text-xs font-semibold hover:bg-slate-50"
+              >
+                Test Connection
+              </button>
+              <button
+                type="button"
+                disabled={gjBusy}
+                onClick={async () => {
+                  setGjBusy(true);
+                  try {
+                    await studentsApi.saveGjschoolConfig(gjCfg);
+                    setBanner("Saved e-School SQL live sync settings.");
+                    setGjTestRes({ ok: true, student_table: "Settings saved", student_row_count: "ready" });
+                  } catch (err) {
+                    alert(err.message);
+                  } finally {
+                    setGjBusy(false);
+                  }
+                }}
+                className="px-3 py-1.5 bg-slate-800 text-white rounded-sm text-xs font-semibold"
+              >
+                Save Settings
+              </button>
+              <button
+                type="button"
+                disabled={gjBusy}
+                onClick={async () => {
+                  setGjBusy(true);
+                  try {
+                    await studentsApi.saveGjschoolConfig(gjCfg);
+                    const res = await studentsApi.syncGjschoolNow({
+                      academic_year: importYear,
+                      ...gjCfg,
+                    });
+                    setPhotoTick((t) => t + 1);
+                    setBanner(
+                      `e-School sync complete (${res.student_table}): fetched ${res.total_fetched}, created ${res.created_count}, updated ${res.updated_count}, photos ${res.photos_synced}.`
+                    );
+                    setShowGjModal(false);
+                    loadMeta();
+                    loadStudents();
+                  } catch (err) {
+                    setGjTestRes({ ok: false, error: err.message });
+                  } finally {
+                    setGjBusy(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white rounded-sm text-xs font-semibold"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${gjBusy ? "animate-spin" : ""}`} />
+                {gjBusy ? "Syncing..." : "Save & Sync Now"}
+              </button>
+            </div>
           </div>
         </div>
       )}
