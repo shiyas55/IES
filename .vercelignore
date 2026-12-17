@@ -17,3 +17,5 @@ student_photos/
 *.xlsx
 *.lnk
 .git/
+whatsapp-bridge/
+backend/media/
