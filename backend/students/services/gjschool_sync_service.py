@@ -33,6 +33,7 @@ from students.services.csv_import_service import (
     normalize_class_value,
     parse_csv_date,
 )
+from students.services.photo_service import scan_local_photo_folder
 
 logger = logging.getLogger(__name__)
 
@@ -285,6 +286,10 @@ def sync_students_from_gjschool(
                 stu, str(row.get("source_student_id") or ""), linked_files_dir, dest_photo_dir
             ):
                 photos_synced += 1
+
+        if sync_photos:
+            folder_matched, _ = scan_local_photo_folder(dest_photo_dir, only_missing=True)
+            photos_synced += folder_matched
 
         actor_user = actor if (actor and getattr(actor, "is_authenticated", False)) else None
         StudentImportLog.objects.create(

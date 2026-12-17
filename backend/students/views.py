@@ -749,7 +749,12 @@ def mark_student_attendance_view(request):
     return Response({"saved_count": saved, "whatsapp_queued_count": queued_wa})
 
 
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+from students.services.photo_service import (
+    IMAGE_EXTS,
+    build_student_photo_lookup as _build_student_photo_lookup,
+    match_student_photo_stem as _match_student_photo_stem,
+    scan_local_photo_folder,
+)
 
 
 @api_view(["GET", "PATCH"])
@@ -791,60 +796,6 @@ def student_photo_config_view(request):
     })
 
 
-def _normalize_photo_name(text: str) -> str:
-    return re.sub(r"[\s._\-]+", " ", (text or "").strip().upper()).strip()
-
-
-def _compact_photo_name(text: str) -> str:
-    return re.sub(r"[^A-Z0-9]+", "", (text or "").upper())
-
-
-def _build_student_photo_lookup():
-    """Build admission-number and normalized student-name indexes for photo matching."""
-    by_adm = {}
-    by_name = {}
-    by_compact = {}
-    # Order ACTIVE students first so exact-name collisions prefer active students
-    qs = Student.objects.all().order_by("status", "admission_number")
-    for s in qs:
-        adm_key = (s.admission_number or "").strip().upper()
-        if adm_key:
-            by_adm[adm_key] = s
-        n_key = _normalize_photo_name(s.full_name)
-        if n_key:
-            by_name.setdefault(n_key, s)
-        c_key = _compact_photo_name(s.full_name)
-        if c_key:
-            by_compact.setdefault(c_key, s)
-    return by_adm, by_name, by_compact
-
-
-def _match_student_photo_stem(raw_stem: str, by_adm: dict, by_name: dict, by_compact: dict):
-    """Match an image filename stem against Admission Number first, then Student Name."""
-    stem = (raw_stem or "").strip().upper()
-    if not stem:
-        return None
-    # 1. Exact Admission Number or delimited token match (e.g. KG1837, KG1837 - ESHAL OP)
-    if stem in by_adm:
-        return by_adm[stem]
-    tokens = [t for t in re.split(r"[\s_\-]+", stem) if t]
-    for tok in tokens:
-        if tok in by_adm:
-            return by_adm[tok]
-
-    # 2. Normalized Student Name match (e.g. "ESHAL OP", "01. ESHAL OP", "ESHAL OP (LKG-A)")
-    cleaned = re.sub(r"\([^)]*\)", "", stem).strip()
-    variants = [cleaned, re.sub(r"^\d+[\s._\-]+", "", cleaned).strip()]
-    for cand in variants:
-        norm = _normalize_photo_name(cand)
-        if norm and norm in by_name:
-            return by_name[norm]
-        comp = _compact_photo_name(cand)
-        if comp and comp in by_compact:
-            return by_compact[comp]
-    return None
-
-
 @api_view(["POST"])
 @permission_classes([IsStudentAdmin])
 def student_photo_scan_view(request):
@@ -859,22 +810,7 @@ def student_photo_scan_view(request):
     if not base_dir.exists() or not base_dir.is_dir():
         return Response({"detail": f"Folder does not exist: {base_dir}"}, status=400)
 
-    by_adm, by_name, by_compact = _build_student_photo_lookup()
-    matched = 0
-    total_files = 0
-    for root, _dirs, files in os.walk(base_dir):
-        for fname in files:
-            ext = Path(fname).suffix.lower()
-            if ext not in IMAGE_EXTS:
-                continue
-            total_files += 1
-            stu = _match_student_photo_stem(Path(fname).stem, by_adm, by_name, by_compact)
-            if stu:
-                rel = str(Path(root, fname).relative_to(base_dir))
-                if stu.photo_filename != rel:
-                    stu.photo_filename = rel
-                    stu.save(update_fields=["photo_filename", "updated_at"])
-                matched += 1
+    matched, total_files = scan_local_photo_folder(base_dir)
     _audit(request, "SCAN_STUDENT_PHOTOS", "StudentPhotoConfig", str(cfg.id), f"Scanned {base_dir}: matched {matched}/{total_files} photos.")
     return Response({
         "folder_path": str(base_dir),
