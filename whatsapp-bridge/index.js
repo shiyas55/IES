@@ -4,10 +4,12 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import pino from "pino";
 import QRCode from "qrcode";
-import makeWASocket, {
+import {
+  makeWASocket,
   Browsers,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   useMultiFileAuthState,
 } from "@whiskeysockets/baileys";
 
@@ -87,10 +89,15 @@ async function startSocket({ forceFresh = false } = {}) {
     const { state: authState, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
     let version;
     try {
-      const latest = await fetchLatestBaileysVersion();
-      version = latest.version;
+      const latestWeb = await fetchLatestWaWebVersion({});
+      version = latestWeb?.version;
     } catch {
-      version = undefined;
+      try {
+        const latest = await fetchLatestBaileysVersion();
+        version = latest.version;
+      } catch {
+        version = undefined;
+      }
     }
 
     const client = makeWASocket({
@@ -98,7 +105,10 @@ async function startSocket({ forceFresh = false } = {}) {
       auth: authState,
       logger,
       printQRInTerminal: false,
-      browser: Browsers.ubuntu("Chrome"),
+      browser: Browsers.macOS("Desktop"),
+      connectTimeoutMs: 60000,
+      defaultQueryTimeoutMs: 60000,
+      keepAliveIntervalMs: 25000,
       markOnlineOnConnect: false,
       syncFullHistory: false,
     });
@@ -166,11 +176,12 @@ async function startSocket({ forceFresh = false } = {}) {
         });
 
         if (!manualDisconnect) {
+          const delayMs = statusCode === DisconnectReason.restartRequired || statusCode === 515 ? 800 : 3500;
           reconnectTimer = setTimeout(() => {
             startSocket({ forceFresh: false }).catch((e) => {
               touchState({ lastError: String(e?.message || e) });
             });
-          }, 4000);
+          }, delayMs);
         }
       }
     });
@@ -319,16 +330,20 @@ app.post("/send", async (req, res) => {
 
   try {
     let jid = `${digits}@s.whatsapp.net`;
-    try {
-      const check = await sock.onWhatsApp(digits);
-      if (Array.isArray(check) && check[0]?.jid) {
-        if (!check[0].exists) {
-          return res.status(404).json({ ok: false, error: `Number +${digits} is not on WhatsApp.` });
+    if (digits !== state.phone) {
+      try {
+        const check = await sock.onWhatsApp(digits);
+        if (Array.isArray(check) && check[0]) {
+          if (check[0].exists === false) {
+            return res.status(404).json({ ok: false, error: `Number +${digits} is not on WhatsApp.` });
+          }
+          if (check[0].jid) {
+            jid = check[0].jid;
+          }
         }
-        jid = check[0].jid;
+      } catch (lookupErr) {
+        console.warn("onWhatsApp lookup skipped:", lookupErr?.message || lookupErr);
       }
-    } catch {
-      // Fallback to direct jid
     }
 
     let sent = null;
@@ -350,6 +365,7 @@ app.post("/send", async (req, res) => {
       to: digits,
     });
   } catch (err) {
+    console.error("WhatsApp send error:", err);
     return res.status(500).json({
       ok: false,
       error: String(err?.message || err),
