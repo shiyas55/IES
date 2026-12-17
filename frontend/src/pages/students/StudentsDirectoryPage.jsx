@@ -150,8 +150,9 @@ export default function StudentsDirectoryPage({ userRole, isSuperAdmin = false, 
       fd.append("academic_year", importYear);
       fd.append("update_existing", updateExisting ? "true" : "false");
       const res = await studentsApi.commitCsv(fd);
+      const photoNote = res.photos_matched ? `, Photos Linked ${res.photos_matched}` : "";
       setBanner(
-        `CSV Import Complete: Created ${res.created_count}, Updated ${res.updated_count}, Skipped ${res.skipped_count}, Errors ${res.error_count}.`
+        `Import Complete: Created ${res.created_count}, Updated ${res.updated_count}, Skipped ${res.skipped_count}, Errors ${res.error_count}${photoNote}.`
       );
       setShowImport(false);
       setPreviewRes(null);
@@ -728,10 +729,10 @@ export default function StudentsDirectoryPage({ userRole, isSuperAdmin = false, 
             <div className="p-4 overflow-y-auto space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end bg-slate-50 p-3 border border-slate-200 rounded-sm">
                 <div className="sm:col-span-2">
-                  <label className="block font-semibold mb-0.5">Student CSV File (Dec 07 - students data - Data.csv)</label>
+                  <label className="block font-semibold mb-0.5">Student CSV or Excel File (.csv / .xlsx / .xls)</label>
                   <input
                     type="file"
-                    accept=".csv"
+                    accept=".csv,.xlsx,.xls"
                     onChange={(e) => {
                       setImportFile(e.target.files?.[0] || null);
                       setPreviewRes(null);

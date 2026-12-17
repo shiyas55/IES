@@ -438,4 +438,36 @@ class GJSchoolStudentSyncTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertIn("database", resp.json())
 
+    def test_xlsx_and_cr_csv_import_no_500(self):
+        import io
+        import openpyxl
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        self.client.force_authenticate(user=self.admin)
+
+        # 1. CSV using bare \r line endings + multiline quoted field
+        cr_csv = b"Adm. No,Name,Course,Division,Present Address\r1001,Zainab P,Std-I,A,\"Line1\nLine2\"\r"
+        f_csv = SimpleUploadedFile("students_cr.csv", cr_csv, content_type="text/csv")
+        r_prev = self.client.post("/api/students/import/preview/", {"file": f_csv, "academic_year": "2026-27"})
+        self.assertEqual(r_prev.status_code, 200)
+        self.assertEqual(r_prev.json()["valid_count"], 1)
+
+        # 2. Excel .xlsx workbook upload directly to CSV preview/commit
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(["Adm. No", "Name", "Course", "Division", "Guardian MobileNo"])
+        ws.append([1002, "Hadiya K", "LKG", "B", 9496000012])
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        f_xlsx = SimpleUploadedFile(
+            "students.xlsx",
+            buf.read(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        r_xlsx = self.client.post("/api/students/import/preview/", {"file": f_xlsx, "academic_year": "2026-27"})
+        self.assertEqual(r_xlsx.status_code, 200)
+        self.assertEqual(r_xlsx.json()["valid_count"], 1)
+        self.assertEqual(r_xlsx.json()["preview_rows"][0]["admission_number"], "1002")
+
 

@@ -19,8 +19,10 @@ from students.models import (
     StudentEnrollment,
     StudentGuardian,
     StudentImportLog,
+    StudentPhotoConfig,
     StudentTransport,
 )
+from students.services.photo_service import scan_local_photo_folder
 
 # Canonical 41 CSV headers from Dec 07 - students data - Data.csv
 EXPECTED_CSV_HEADERS = [
@@ -170,8 +172,101 @@ def clean_admission_number(raw: Any) -> str:
     return s
 
 
+def _format_cell_value(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, datetime):
+        return val.strftime("%Y-%m-%d")
+    if isinstance(val, date):
+        return val.strftime("%Y-%m-%d")
+    if isinstance(val, float) and val.is_integer():
+        return str(int(val))
+    return str(val).strip()
+
+
+def _grid_to_headers_and_rows(raw_grid: list[list[Any]]) -> tuple[list[str], list[dict[str, str]]]:
+    """Extract header row and normalized row dicts from an Excel worksheet grid."""
+    str_rows = [[_format_cell_value(cell) for cell in row] for row in raw_grid]
+    str_rows = [r for r in str_rows if any(r)]
+    if not str_rows:
+        raise ValueError("Spreadsheet is empty.")
+
+    header_idx = 0
+    for idx, row in enumerate(str_rows[:15]):
+        norms = {normalize_header_key(c) for c in row if c}
+        if norms & {"admno", "admissionno", "admissionnumber", "admnno"} and norms & {"name", "studentname", "fullname"}:
+            header_idx = idx
+            break
+        if len([c for c in row if c]) >= 3 and header_idx == 0:
+            header_idx = idx
+
+    raw_headers = str_rows[header_idx]
+    headers: list[str] = []
+    for i, h in enumerate(raw_headers):
+        headers.append(h.strip() if h and h.strip() else f"Column_{i + 1}")
+
+    rows: list[dict[str, str]] = []
+    for row in str_rows[header_idx + 1:]:
+        cleaned = {
+            headers[i]: (row[i].strip() if i < len(row) else "")
+            for i in range(len(headers))
+            if not headers[i].startswith("Column_")
+        }
+        if any(cleaned.values()):
+            rows.append(cleaned)
+    return [h for h in headers if not h.startswith("Column_")], rows
+
+
+def _parse_excel_bytes(file_bytes: bytes) -> tuple[list[str], list[dict[str, str]]]:
+    """Parse .xlsx (zip) or .xls (OLE) student files into headers + row dicts."""
+    if file_bytes.startswith(b"PK\x03\x04"):
+        try:
+            import openpyxl
+        except ImportError as exc:
+            raise ValueError(f"openpyxl is required to read .xlsx files: {exc}") from exc
+        wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+        try:
+            for ws in wb.worksheets:
+                grid = [list(r) for r in ws.iter_rows(values_only=True)]
+                if any(any(cell is not None and str(cell).strip() != "" for cell in r) for r in grid):
+                    return _grid_to_headers_and_rows(grid)
+        finally:
+            wb.close()
+        raise ValueError("Excel workbook contains no data rows.")
+
+    if file_bytes.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        try:
+            import xlrd
+        except ImportError as exc:
+            raise ValueError(f"xlrd is required to read .xls files: {exc}") from exc
+        wb = xlrd.open_workbook(file_contents=file_bytes)
+        for sheet in wb.sheets():
+            if sheet.nrows > 0:
+                grid = []
+                for rx in range(sheet.nrows):
+                    row_vals = []
+                    for cx in range(sheet.ncols):
+                        cell = sheet.cell(rx, cx)
+                        if cell.ctype == xlrd.XL_CELL_DATE:
+                            dt = xlrd.xldate_as_datetime(cell.value, wb.datemode)
+                            row_vals.append(dt.strftime("%Y-%m-%d"))
+                        else:
+                            row_vals.append(cell.value)
+                    grid.append(row_vals)
+                return _grid_to_headers_and_rows(grid)
+        raise ValueError("Excel .xls workbook contains no data rows.")
+
+    raise ValueError("Unsupported Excel format.")
+
+
 def parse_students_csv_bytes(file_bytes: bytes) -> tuple[list[str], list[dict[str, str]]]:
-    """Decode CSV bytes safely (UTF-8 BOM / UTF-8 / cp1252) and return headers + row dicts."""
+    """Decode CSV or Excel (.xlsx / .xls) bytes safely and return headers + row dicts."""
+    if not file_bytes:
+        raise ValueError("Uploaded file is empty.")
+
+    if file_bytes.startswith(b"PK\x03\x04") or file_bytes.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        return _parse_excel_bytes(file_bytes)
+
     text = ""
     for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
         try:
@@ -180,20 +275,33 @@ def parse_students_csv_bytes(file_bytes: bytes) -> tuple[list[str], list[dict[st
         except UnicodeDecodeError:
             continue
     if not text:
-        raise ValueError("Unable to decode CSV file. Save it as UTF-8 CSV and retry.")
+        raise ValueError("Unable to decode file. Save it as UTF-8 CSV or Excel (.xlsx) and retry.")
 
-    reader = csv.DictReader(io.StringIO(text))
-    if not reader.fieldnames:
-        raise ValueError("CSV file has no header row.")
-    headers = [h.strip() for h in reader.fieldnames if h is not None]
-    rows: list[dict[str, str]] = []
-    for raw_row in reader:
-        if not raw_row:
-            continue
-        cleaned = {(k or "").strip(): (v or "").strip() for k, v in raw_row.items() if k is not None}
-        if any(cleaned.values()):
-            rows.append(cleaned)
-    return headers, rows
+    # Normalize bare CR / CRLF line endings and open StringIO with newline="" so csv handles embedded newlines cleanly
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        stream = io.StringIO(normalized, newline="")
+        sample = normalized[:4096]
+        dialect = csv.excel
+        try:
+            if sample.strip():
+                dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")
+        except csv.Error:
+            dialect = csv.excel
+        reader = csv.DictReader(stream, dialect=dialect)
+        if not reader.fieldnames:
+            raise ValueError("CSV file has no header row.")
+        headers = [h.strip() for h in reader.fieldnames if h is not None]
+        rows: list[dict[str, str]] = []
+        for raw_row in reader:
+            if not raw_row:
+                continue
+            cleaned = {(k or "").strip(): (v or "").strip() for k, v in raw_row.items() if k is not None}
+            if any(cleaned.values()):
+                rows.append(cleaned)
+        return headers, rows
+    except csv.Error as exc:
+        raise ValueError(f"Invalid CSV formatting ({exc}). Try saving as UTF-8 CSV or .xlsx Excel and re-uploading.") from exc
 
 
 def _extract_mapped_row(row: dict[str, str]) -> dict[str, str]:
@@ -538,6 +646,13 @@ def commit_students_csv_import(
             imported_by_username=actor.username if getattr(actor, "is_authenticated", False) else "cli",
         )
 
+        photos_matched = 0
+        try:
+            photo_dir = StudentPhotoConfig.get_solo().resolved_dir()
+            photos_matched, _ = scan_local_photo_folder(photo_dir, only_missing=True)
+        except Exception:
+            photos_matched = 0
+
     return {
         "import_log_id": str(import_log.id),
         "academic_year": academic_year_name,
@@ -547,6 +662,7 @@ def commit_students_csv_import(
         "skipped_count": skipped_count,
         "error_count": len(errors),
         "warning_count": validation["warning_count"],
+        "photos_matched": photos_matched,
         "classes_detected": validation["classes_detected"],
         "divisions_detected": validation["divisions_detected"],
         "errors": errors,
