@@ -66,13 +66,13 @@ export default function LoginPage({ onLoginSuccess, portalMode = "DEFAULT", onSw
   };
 
   return (
-    <div className="min-h-screen bg-[#0f172a] flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white rounded-sm shadow-lg border border-slate-200 p-7">
+    <div className="min-h-screen bg-gradient-to-br from-[#0a235a] via-[#0c1a3d] to-[#081229] flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200/80 p-7">
         <div className="flex items-center gap-3 mb-6">
           <img
             src="/icons/icon-192.png"
             alt="Irshad English School Logo"
-            className="w-11 h-11 rounded-sm object-contain bg-white border border-slate-200 p-0.5 shrink-0"
+            className="w-12 h-12 rounded-xl object-contain bg-white border border-slate-200 p-0.5 shadow-2xs shrink-0"
           />
           <div>
             <h1 className="text-lg font-bold text-slate-900 leading-tight">{title}</h1>
@@ -82,7 +82,7 @@ export default function LoginPage({ onLoginSuccess, portalMode = "DEFAULT", onSw
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {error && (
-            <div className="p-3 rounded-sm bg-red-50 border border-red-200 text-red-700 text-sm font-medium">
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm font-medium">
               {error}
             </div>
           )}
@@ -99,7 +99,7 @@ export default function LoginPage({ onLoginSuccess, portalMode = "DEFAULT", onSw
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder={isTeacherLogin ? "Enter teacher username" : "Enter username"}
-              className="w-full px-3.5 py-2.5 rounded-sm border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-slate-900"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30"
             />
           </div>
 
@@ -114,14 +114,14 @@ export default function LoginPage({ onLoginSuccess, portalMode = "DEFAULT", onSw
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Enter password"
-              className="w-full px-3.5 py-2.5 rounded-sm border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-slate-900"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30"
             />
           </div>
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-sm bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold"
+            className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-semibold shadow-sm"
           >
             <Lock className="w-4 h-4" />
             {loading ? "Signing in..." : "Sign In"}
@@ -131,7 +131,7 @@ export default function LoginPage({ onLoginSuccess, portalMode = "DEFAULT", onSw
             <button
               type="button"
               onClick={handleInstallApp}
-              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-sm border border-blue-700 text-blue-800 bg-blue-50 hover:bg-blue-100 text-sm font-semibold"
+              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border border-blue-200 text-blue-800 bg-blue-50 hover:bg-blue-100 text-sm font-semibold"
             >
               <Download className="w-4 h-4" />
               Install Teacher App Shortcut

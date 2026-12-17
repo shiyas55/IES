@@ -1,5 +1,17 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Check, CheckCircle2, Search, Save, Users } from "lucide-react";
+import {
+  CalendarCheck,
+  Check,
+  CheckCircle2,
+  Clock,
+  ClockAlert,
+  MessageCircle,
+  Pencil,
+  Save,
+  Search,
+  Users,
+  XCircle,
+} from "lucide-react";
 import { studentsApi } from "../../api/storeClient";
 import StudentAvatar from "../../components/StudentAvatar";
 
@@ -7,7 +19,7 @@ function formatClassDiv(clsName, divName) {
   if (!clsName) return divName || "—";
   if (!divName) return clsName;
   if (divName.toUpperCase().startsWith(clsName.toUpperCase())) return divName;
-  return `${clsName} ${divName}`;
+  return `${clsName} - ${divName}`;
 }
 
 export default function StudentAttendancePage({ userRole }) {
@@ -24,6 +36,8 @@ export default function StudentAttendancePage({ userRole }) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   useEffect(() => {
     studentsApi.classes().then((cls) => {
@@ -64,7 +78,10 @@ export default function StudentAttendancePage({ userRole }) {
   };
 
   useEffect(() => {
-    if (classId) loadList();
+    if (classId) {
+      setPage(1);
+      loadList();
+    }
   }, [activeDate, classId, divisionId]);
 
   const filteredRows = useMemo(() => {
@@ -78,12 +95,28 @@ export default function StudentAttendancePage({ userRole }) {
     );
   }, [rows, search]);
 
+  useEffect(() => {
+    setPage(1);
+  }, [search, pageSize]);
+
+  const totalPages = useMemo(() => {
+    if (pageSize <= 0 || filteredRows.length === 0) return 1;
+    return Math.max(1, Math.ceil(filteredRows.length / pageSize));
+  }, [filteredRows.length, pageSize]);
+
+  const paginatedRows = useMemo(() => {
+    if (pageSize <= 0) return filteredRows;
+    const start = (page - 1) * pageSize;
+    return filteredRows.slice(start, start + pageSize);
+  }, [filteredRows, page, pageSize]);
+
   const summary = useMemo(() => {
     const counts = { total: rows.length, PRESENT: 0, ABSENT: 0, LEAVE: 0, LATE: 0 };
     for (const r of rows) {
       if (counts[r.draftStatus] !== undefined) counts[r.draftStatus] += 1;
     }
-    return counts;
+    const pct = (n) => (rows.length > 0 ? `${((n / rows.length) * 100).toFixed(1)}%` : "0.0%");
+    return { ...counts, pct };
   }, [rows]);
 
   const setRowStatus = (studentId, status) => {
@@ -131,24 +164,118 @@ export default function StudentAttendancePage({ userRole }) {
   const clsObj = classes.find((c) => c.id === classId);
   const singleAssignedClass = isTeacher && classes.length === 1 && (clsObj?.divisions?.length || 0) <= 1;
   const assignedLabel = clsObj
-    ? formatClassDiv(clsObj.name, clsObj.divisions?.find((d) => d.id === divisionId)?.name || clsObj.divisions?.[0]?.name)
+    ? formatClassDiv(
+        clsObj.name,
+        clsObj.divisions?.find((d) => d.id === divisionId)?.name || clsObj.divisions?.[0]?.name
+      )
     : "No Assigned Class";
 
+  const startNum = filteredRows.length === 0 ? 0 : pageSize <= 0 ? 1 : (page - 1) * pageSize + 1;
+  const endNum = pageSize <= 0 ? filteredRows.length : Math.min(filteredRows.length, page * pageSize);
+
   return (
-    <div className="space-y-3 pb-20 sm:pb-4">
+    <div className="space-y-4 pb-24 sm:pb-6">
       {msg && (
-        <div className="px-3 py-2 bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-semibold flex items-center gap-2 rounded-sm">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
+        <div className="px-4 py-2.5 bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs sm:text-sm font-semibold flex items-center gap-2 rounded-xl shadow-2xs">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
           <span>{msg}</span>
         </div>
       )}
 
-      {/* Compact Controls Header */}
-      <div className="bg-white border border-slate-200 rounded-sm p-3 space-y-2.5 text-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* Top Section Title */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-xs shrink-0">
+            <CalendarCheck className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-lg sm:text-xl font-bold text-slate-900 leading-tight">
+              {isTeacher ? `${assignedLabel} · Daily Attendance` : "Student Attendance"}
+            </h1>
+            <p className="text-xs text-slate-500">
+              {isTeacher
+                ? `Today (${todayIso}) · Mark Present or Absent for your class`
+                : "Take and manage daily attendance for all classes"}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* KPI Summary Cards */}
+      <div className={`grid gap-3 ${isTeacher ? "grid-cols-3" : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"}`}>
+        <div className="rounded-xl border border-blue-100 bg-gradient-to-br from-blue-50/90 to-white p-3.5 shadow-2xs flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-blue-100 text-blue-600 flex items-center justify-center shrink-0">
+            <Users className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-slate-500 truncate">Total Students</div>
+            <div className="text-xl sm:text-2xl font-bold text-slate-900 leading-tight">{summary.total}</div>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-emerald-100 bg-gradient-to-br from-emerald-50/90 to-white p-3.5 shadow-2xs flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-600 flex items-center justify-center shrink-0">
+            <CheckCircle2 className="w-5 h-5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-medium text-slate-500 truncate">Present</div>
+            <div className="flex items-baseline justify-between gap-1">
+              <span className="text-xl sm:text-2xl font-bold text-slate-900 leading-tight">{summary.PRESENT}</span>
+              <span className="text-xs font-bold text-emerald-600">{summary.pct(summary.PRESENT)}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-red-100 bg-gradient-to-br from-red-50/90 to-white p-3.5 shadow-2xs flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-red-100 text-red-600 flex items-center justify-center shrink-0">
+            <XCircle className="w-5 h-5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-medium text-slate-500 truncate">Absent</div>
+            <div className="flex items-baseline justify-between gap-1">
+              <span className="text-xl sm:text-2xl font-bold text-slate-900 leading-tight">{summary.ABSENT}</span>
+              <span className="text-xs font-bold text-red-600">{summary.pct(summary.ABSENT)}</span>
+            </div>
+          </div>
+        </div>
+
+        {!isTeacher && (
+          <>
+            <div className="rounded-xl border border-amber-100 bg-gradient-to-br from-amber-50/90 to-white p-3.5 shadow-2xs flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-600 flex items-center justify-center shrink-0">
+                <Clock className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-medium text-slate-500 truncate">Leave</div>
+                <div className="flex items-baseline justify-between gap-1">
+                  <span className="text-xl sm:text-2xl font-bold text-slate-900 leading-tight">{summary.LEAVE}</span>
+                  <span className="text-xs font-bold text-amber-600">{summary.pct(summary.LEAVE)}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="col-span-2 sm:col-span-1 rounded-xl border border-indigo-100 bg-gradient-to-br from-indigo-50/90 to-white p-3.5 shadow-2xs flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-600 flex items-center justify-center shrink-0">
+                <ClockAlert className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-medium text-slate-500 truncate">Late</div>
+                <div className="flex items-baseline justify-between gap-1">
+                  <span className="text-xl sm:text-2xl font-bold text-slate-900 leading-tight">{summary.LATE}</span>
+                  <span className="text-xs font-bold text-indigo-600">{summary.pct(summary.LATE)}</span>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Rounded Filter & Action Toolbar */}
+      <div className="bg-white border border-slate-200/80 rounded-xl p-3.5 shadow-2xs space-y-3 text-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2 flex-1">
             {isTeacher ? (
-              <span className="px-2.5 py-1.5 border border-slate-200 bg-slate-50 rounded-sm font-semibold text-xs text-slate-800">
+              <span className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 font-semibold text-xs text-slate-700">
                 Today: {todayIso}
               </span>
             ) : (
@@ -156,12 +283,12 @@ export default function StudentAttendancePage({ userRole }) {
                 type="date"
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                className="px-2.5 py-1.5 border border-slate-300 rounded-sm font-medium bg-white"
+                className="px-3 py-1.5 border border-slate-200 rounded-lg font-medium bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
               />
             )}
 
             {singleAssignedClass ? (
-              <span className="px-2.5 py-1.5 border border-blue-200 bg-blue-50 text-blue-900 rounded-sm font-bold text-xs">
+              <span className="px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 text-blue-800 font-bold text-xs">
                 {assignedLabel}
               </span>
             ) : (
@@ -172,7 +299,7 @@ export default function StudentAttendancePage({ userRole }) {
                     setClassId(e.target.value);
                     setDivisionId("");
                   }}
-                  className="px-2.5 py-1.5 border border-slate-300 rounded-sm bg-white font-semibold"
+                  className="px-3 py-1.5 border border-slate-200 rounded-lg bg-white font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                 >
                   {classes.length === 0 && <option value="">No Assigned Class</option>}
                   {classes.map((c) => (
@@ -184,7 +311,7 @@ export default function StudentAttendancePage({ userRole }) {
                 <select
                   value={divisionId}
                   onChange={(e) => setDivisionId(e.target.value)}
-                  className="px-2.5 py-1.5 border border-slate-300 rounded-sm bg-white"
+                  className="px-3 py-1.5 border border-slate-200 rounded-lg bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                 >
                   {!isTeacher && <option value="">All Divisions</option>}
                   {(clsObj?.divisions || []).map((d) => (
@@ -196,16 +323,65 @@ export default function StudentAttendancePage({ userRole }) {
               </>
             )}
 
-            <div className="relative flex-1 min-w-[140px] max-w-xs">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+            <div className="relative flex-1 min-w-[170px] max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder={isTeacher ? "Search student name..." : "Search student / roll..."}
-                className="w-full pl-8 pr-2 py-1.5 border border-slate-300 rounded-sm"
+                placeholder={
+                  isTeacher
+                    ? "Search student name..."
+                    : "Search by student name, roll no. or admission no..."
+                }
+                className="w-full pl-9 pr-3 py-1.5 border border-slate-200 rounded-lg bg-slate-50/70 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/30"
               />
             </div>
+          </div>
+
+          {canMark && !isTeacher && (
+            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 text-xs font-semibold text-emerald-900 cursor-pointer select-none">
+              <MessageCircle className="w-4 h-4 text-emerald-600" />
+              <span>Auto WhatsApp Alert</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={queueWa}
+                onClick={() => setQueueWa((v) => !v)}
+                className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                  queueWa ? "bg-blue-600" : "bg-slate-300"
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                    queueWa ? "translate-x-4.5" : "translate-x-1"
+                  }`}
+                />
+              </button>
+            </label>
+          )}
+        </div>
+
+        {/* Summary Strip & Primary Save Action */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="font-bold text-slate-800 mr-1">Total: {summary.total}</span>
+            <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200/80">
+              Present: {summary.PRESENT}
+            </span>
+            <span className="px-2.5 py-0.5 rounded-full bg-red-50 text-red-700 font-semibold border border-red-200/80">
+              Absent: {summary.ABSENT}
+            </span>
+            {!isTeacher && (
+              <>
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700 font-semibold border border-amber-200/80">
+                  Leave: {summary.LEAVE}
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-semibold border border-indigo-200/80">
+                  Late: {summary.LATE}
+                </span>
+              </>
+            )}
           </div>
 
           {canMark && (
@@ -215,8 +391,9 @@ export default function StudentAttendancePage({ userRole }) {
                   type="button"
                   onClick={markAllPresent}
                   disabled={rows.length === 0}
-                  className="px-2.5 py-1.5 border border-slate-300 bg-slate-50 hover:bg-slate-100 font-semibold rounded-sm"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs"
                 >
+                  <CheckCircle2 className="w-3.5 h-3.5 text-blue-600" />
                   Mark All Present
                 </button>
               )}
@@ -224,7 +401,7 @@ export default function StudentAttendancePage({ userRole }) {
                 type="button"
                 disabled={saving || rows.length === 0}
                 onClick={handleSave}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold rounded-sm"
+                className="hidden sm:inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold shadow-xs"
               >
                 <Save className="w-3.5 h-3.5" />
                 {saving ? "Saving..." : `Save Attendance (${rows.length})`}
@@ -232,59 +409,23 @@ export default function StudentAttendancePage({ userRole }) {
             </div>
           )}
         </div>
-
-        {/* Live Count Strip + WhatsApp Toggle */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-100 border border-slate-200 rounded-sm font-semibold text-slate-800">
-              <Users className="w-3 h-3" /> Total: {summary.total}
-            </span>
-            <span className="px-2 py-0.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-sm font-semibold">
-              Present: {summary.PRESENT}
-            </span>
-            <span className="px-2 py-0.5 bg-red-50 border border-red-200 text-red-800 rounded-sm font-semibold">
-              Absent: {summary.ABSENT}
-            </span>
-            {!isTeacher && (
-              <>
-                <span className="px-2 py-0.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-sm font-semibold">
-                  Leave: {summary.LEAVE}
-                </span>
-                <span className="px-2 py-0.5 bg-blue-50 border border-blue-200 text-blue-800 rounded-sm font-semibold">
-                  Late: {summary.LATE}
-                </span>
-              </>
-            )}
-          </div>
-
-          {canMark && !isTeacher && (
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 font-medium">
-              <input
-                type="checkbox"
-                checked={queueWa}
-                onChange={(e) => setQueueWa(e.target.checked)}
-              />
-              Auto-queue WhatsApp Absence Alerts to Guardian Mobile
-            </label>
-          )}
-        </div>
       </div>
 
       {/* Mobile / Tablet PWA Touch Cards */}
-      <div className="md:hidden space-y-2">
+      <div className="md:hidden space-y-2.5">
         {loading ? (
-          <div className="bg-white border border-slate-200 p-6 text-center text-xs text-slate-500 rounded-sm">
+          <div className="bg-white border border-slate-200/80 p-6 text-center text-xs text-slate-500 rounded-xl shadow-2xs">
             Loading class register...
           </div>
         ) : filteredRows.length === 0 ? (
-          <div className="bg-white border border-slate-200 p-6 text-center text-xs text-slate-500 rounded-sm">
+          <div className="bg-white border border-slate-200/80 p-6 text-center text-xs text-slate-500 rounded-xl shadow-2xs">
             No students found in this class.
           </div>
         ) : isTeacher ? (
           filteredRows.map((r, idx) => (
             <div
               key={r.student_id}
-              className="bg-white border border-slate-200 rounded-md p-3.5 space-y-2.5 shadow-xs"
+              className="bg-white border border-slate-200/80 rounded-xl p-3.5 space-y-2.5 shadow-2xs"
             >
               <div className="text-base font-bold text-slate-900 leading-snug break-words">
                 {idx + 1}. {r.full_name}
@@ -293,21 +434,22 @@ export default function StudentAttendancePage({ userRole }) {
                 <button
                   type="button"
                   onClick={() => setRowStatus(r.student_id, "PRESENT")}
-                  className={`min-h-[46px] py-2.5 px-3 text-sm font-bold border rounded-md transition-colors ${
+                  className={`min-h-[46px] py-2.5 px-3 text-sm font-bold border rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors ${
                     r.draftStatus === "PRESENT"
-                      ? "bg-emerald-700 text-white border-emerald-700 shadow-xs"
-                      : "bg-slate-50 text-slate-700 border-slate-300"
+                      ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                      : "bg-slate-50 text-slate-700 border-slate-200"
                   }`}
                 >
+                  {r.draftStatus === "PRESENT" && <Check className="w-4 h-4" />}
                   Present
                 </button>
                 <button
                   type="button"
                   onClick={() => setRowStatus(r.student_id, "ABSENT")}
-                  className={`min-h-[46px] py-2.5 px-3 text-sm font-bold border rounded-md transition-colors ${
+                  className={`min-h-[46px] py-2.5 px-3 text-sm font-bold border rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors ${
                     r.draftStatus === "ABSENT"
-                      ? "bg-red-700 text-white border-red-700 shadow-xs"
-                      : "bg-slate-50 text-slate-700 border-slate-300"
+                      ? "bg-red-600 text-white border-red-600 shadow-xs"
+                      : "bg-slate-50 text-slate-700 border-slate-200"
                   }`}
                 >
                   Absent
@@ -316,42 +458,46 @@ export default function StudentAttendancePage({ userRole }) {
             </div>
           ))
         ) : (
-          filteredRows.map((r) => (
-            <div key={r.student_id} className="bg-white border border-slate-200 rounded-sm p-3 space-y-2">
+          filteredRows.map((r, idx) => (
+            <div
+              key={r.student_id}
+              className="bg-white border border-slate-200/80 rounded-xl p-3.5 space-y-2.5 shadow-2xs"
+            >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <StudentAvatar studentId={r.student_id} hasPhoto={r.has_photo} name={r.full_name} size="md" />
                   <div className="min-w-0">
-                    <div className="text-sm font-bold text-slate-900 truncate">{r.full_name}</div>
+                    <div className="text-sm font-bold text-slate-900 truncate">
+                      {idx + 1}. {r.full_name}
+                    </div>
                     <div className="text-[11px] text-slate-500 font-mono">
-                      Adm: {r.admission_number} · Roll: {r.roll_number || "—"} ·{" "}
-                      {formatClassDiv(r.class_name, r.division_name)}
+                      {r.admission_number} · {formatClassDiv(r.class_name, r.division_name)}
                     </div>
                   </div>
                 </div>
                 {r.whatsapp_queued && (
-                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-semibold rounded-sm">
-                    <Check className="w-3 h-3" /> WA Queued
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-semibold rounded-full">
+                    <MessageCircle className="w-3 h-3" /> Queued
                   </span>
                 )}
               </div>
 
               <div className="grid grid-cols-4 gap-1.5">
                 {[
-                  { id: "PRESENT", label: "Present", activeCls: "bg-emerald-700 text-white border-emerald-700" },
-                  { id: "ABSENT", label: "Absent", activeCls: "bg-red-700 text-white border-red-700" },
-                  { id: "LEAVE", label: "Leave", activeCls: "bg-amber-600 text-white border-amber-600" },
-                  { id: "LATE", label: "Late", activeCls: "bg-blue-700 text-white border-blue-700" },
+                  { id: "PRESENT", label: "Present", activeCls: "bg-emerald-600 text-white border-emerald-600" },
+                  { id: "ABSENT", label: "Absent", activeCls: "bg-red-600 text-white border-red-600" },
+                  { id: "LEAVE", label: "Leave", activeCls: "bg-amber-500 text-white border-amber-500" },
+                  { id: "LATE", label: "Late", activeCls: "bg-indigo-600 text-white border-indigo-600" },
                 ].map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
                     disabled={!canMark}
                     onClick={() => setRowStatus(r.student_id, opt.id)}
-                    className={`py-2 text-xs font-bold border rounded-sm ${
+                    className={`py-2 text-xs font-bold border rounded-lg ${
                       r.draftStatus === opt.id
                         ? opt.activeCls
-                        : "bg-slate-50 text-slate-700 border-slate-300"
+                        : "bg-slate-50 text-slate-700 border-slate-200"
                     }`}
                   >
                     {opt.label}
@@ -363,57 +509,60 @@ export default function StudentAttendancePage({ userRole }) {
                 disabled={!canMark}
                 value={r.draftRemarks}
                 onChange={(e) => setRowRemarks(r.student_id, e.target.value)}
-                placeholder="Optional note / reason..."
-                className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-sm bg-slate-50"
+                placeholder="Add remark..."
+                className="w-full px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50"
               />
             </div>
           ))
         )}
       </div>
 
-      {/* Desktop Compact ERP Table */}
-      <div className="hidden md:block bg-white border border-slate-200 rounded-sm overflow-x-auto">
+      {/* Desktop Modern ERP Table */}
+      <div className="hidden md:block bg-white border border-slate-200/80 rounded-xl shadow-2xs overflow-hidden">
         {isTeacher ? (
           <table className="w-full text-sm border-collapse">
-            <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
+            <thead className="bg-slate-50/90 border-b border-slate-200 text-slate-600 text-xs uppercase">
               <tr>
-                <th className="text-left px-3 py-2 font-semibold">Student Name</th>
-                <th className="text-right px-3 py-2 font-semibold">Present / Absent</th>
+                <th className="text-left px-4 py-3 font-semibold w-14">#</th>
+                <th className="text-left px-3 py-3 font-semibold">Student Name</th>
+                <th className="text-right px-4 py-3 font-semibold">Present / Absent</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={2} className="px-3 py-8 text-center text-slate-500">
+                  <td colSpan={3} className="px-4 py-10 text-center text-slate-500">
                     Loading class register...
                   </td>
                 </tr>
               ) : filteredRows.length === 0 ? (
                 <tr>
-                  <td colSpan={2} className="px-3 py-8 text-center text-slate-500">
+                  <td colSpan={3} className="px-4 py-10 text-center text-slate-500">
                     No students found in this class.
                   </td>
                 </tr>
               ) : (
-                filteredRows.map((r) => (
-                  <tr key={r.student_id} className="hover:bg-slate-50">
-                    <td className="px-3 py-2 font-semibold text-slate-900">{r.full_name}</td>
-                    <td className="px-3 py-2 text-right">
-                      <div className="inline-flex gap-1.5">
+                filteredRows.map((r, idx) => (
+                  <tr key={r.student_id} className="hover:bg-blue-50/30 transition-colors">
+                    <td className="px-4 py-2.5 text-slate-500 font-mono text-xs">{idx + 1}</td>
+                    <td className="px-3 py-2.5 font-semibold text-slate-900">{r.full_name}</td>
+                    <td className="px-4 py-2.5 text-right">
+                      <div className="inline-flex gap-2">
                         {[
-                          { id: "PRESENT", label: "Present", activeCls: "bg-emerald-700 text-white border-emerald-700" },
-                          { id: "ABSENT", label: "Absent", activeCls: "bg-red-700 text-white border-red-700" },
+                          { id: "PRESENT", label: "Present", activeCls: "bg-emerald-600 text-white border-emerald-600 shadow-2xs" },
+                          { id: "ABSENT", label: "Absent", activeCls: "bg-red-600 text-white border-red-600 shadow-2xs" },
                         ].map((st) => (
                           <button
                             key={st.id}
                             type="button"
                             onClick={() => setRowStatus(r.student_id, st.id)}
-                            className={`px-3 py-1 text-xs font-semibold border rounded-sm ${
+                            className={`px-3.5 py-1.5 text-xs font-semibold border rounded-lg inline-flex items-center gap-1 ${
                               r.draftStatus === st.id
                                 ? st.activeCls
-                                : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+                                : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
                             }`}
                           >
+                            {r.draftStatus === st.id && st.id === "PRESENT" && <Check className="w-3.5 h-3.5" />}
                             {st.label}
                           </button>
                         ))}
@@ -425,90 +574,153 @@ export default function StudentAttendancePage({ userRole }) {
             </tbody>
           </table>
         ) : (
-          <table className="w-full text-sm border-collapse">
-            <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
-              <tr>
-                <th className="text-left px-3 py-2 font-semibold">Roll</th>
-                <th className="text-left px-2 py-2 font-semibold">Adm No</th>
-                <th className="text-left px-2 py-2 font-semibold">Student Name</th>
-                <th className="text-left px-2 py-2 font-semibold">Class</th>
-                <th className="text-left px-2 py-2 font-semibold">Attendance Status</th>
-                <th className="text-left px-2 py-2 font-semibold">Remarks</th>
-                <th className="text-left px-3 py-2 font-semibold">WA Alert</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {loading ? (
-                <tr>
-                  <td colSpan={7} className="px-3 py-8 text-center text-slate-500">
-                    Loading class register...
-                  </td>
-                </tr>
-              ) : filteredRows.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="px-3 py-8 text-center text-slate-500">
-                    No students found in this class.
-                  </td>
-                </tr>
-              ) : (
-                filteredRows.map((r) => (
-                  <tr key={r.student_id} className="hover:bg-slate-50">
-                    <td className="px-3 py-1.5 font-mono">{r.roll_number || "—"}</td>
-                    <td className="px-2 py-1.5 font-mono">{r.admission_number}</td>
-                    <td className="px-2 py-1.5 font-semibold text-slate-900">
-                      <div className="flex items-center gap-2">
-                        <StudentAvatar studentId={r.student_id} hasPhoto={r.has_photo} name={r.full_name} size="sm" />
-                        <span>{r.full_name}</span>
-                      </div>
-                    </td>
-                    <td className="px-2 py-1.5">{formatClassDiv(r.class_name, r.division_name)}</td>
-                    <td className="px-2 py-1.5">
-                      <div className="inline-flex gap-1">
-                        {[
-                          { id: "PRESENT", activeCls: "bg-emerald-700 text-white border-emerald-700" },
-                          { id: "ABSENT", activeCls: "bg-red-700 text-white border-red-700" },
-                          { id: "LEAVE", activeCls: "bg-amber-600 text-white border-amber-600" },
-                          { id: "LATE", activeCls: "bg-blue-700 text-white border-blue-700" },
-                        ].map((st) => (
-                          <button
-                            key={st.id}
-                            type="button"
-                            disabled={!canMark}
-                            onClick={() => setRowStatus(r.student_id, st.id)}
-                            className={`px-2 py-0.5 text-[11px] font-semibold border rounded-sm ${
-                              r.draftStatus === st.id
-                                ? st.activeCls
-                                : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm border-collapse">
+                <thead className="bg-slate-50/90 border-b border-slate-200 text-slate-600 text-xs">
+                  <tr>
+                    <th className="text-left px-4 py-3 font-semibold w-12">#</th>
+                    <th className="text-left px-3 py-3 font-semibold">Adm. No</th>
+                    <th className="text-left px-3 py-3 font-semibold">Student Name</th>
+                    <th className="text-left px-3 py-3 font-semibold">Class</th>
+                    <th className="text-left px-3 py-3 font-semibold">Attendance Status</th>
+                    <th className="text-left px-3 py-3 font-semibold">Remarks</th>
+                    <th className="text-center px-4 py-3 font-semibold">WA Alert</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {loading ? (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
+                        Loading class register...
+                      </td>
+                    </tr>
+                  ) : paginatedRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
+                        No students found in this class.
+                      </td>
+                    </tr>
+                  ) : (
+                    paginatedRows.map((r, idx) => (
+                      <tr key={r.student_id} className="hover:bg-blue-50/30 transition-colors">
+                        <td className="px-4 py-2.5 text-slate-500 font-mono text-xs">{startNum + idx}</td>
+                        <td className="px-3 py-2.5 font-mono text-xs text-slate-600">{r.admission_number}</td>
+                        <td className="px-3 py-2.5 font-semibold text-slate-900">
+                          <div className="flex items-center gap-2.5">
+                            <StudentAvatar
+                              studentId={r.student_id}
+                              hasPhoto={r.has_photo}
+                              name={r.full_name}
+                              size="sm"
+                            />
+                            <span className="truncate max-w-[240px]">{r.full_name}</span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-xs font-medium text-slate-700 whitespace-nowrap">
+                          {formatClassDiv(r.class_name, r.division_name)}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="inline-flex gap-1.5">
+                            {[
+                              { id: "PRESENT", label: "Present", activeCls: "bg-emerald-600 text-white border-emerald-600 shadow-2xs" },
+                              { id: "ABSENT", label: "Absent", activeCls: "bg-red-600 text-white border-red-600 shadow-2xs" },
+                              { id: "LEAVE", label: "Leave", activeCls: "bg-amber-500 text-white border-amber-500 shadow-2xs" },
+                              { id: "LATE", label: "Late", activeCls: "bg-indigo-600 text-white border-indigo-600 shadow-2xs" },
+                            ].map((st) => (
+                              <button
+                                key={st.id}
+                                type="button"
+                                disabled={!canMark}
+                                onClick={() => setRowStatus(r.student_id, st.id)}
+                                className={`px-2.5 py-1 text-xs font-semibold border rounded-lg inline-flex items-center gap-1 transition-colors ${
+                                  r.draftStatus === st.id
+                                    ? st.activeCls
+                                    : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                                }`}
+                              >
+                                {r.draftStatus === st.id && st.id === "PRESENT" && <Check className="w-3 h-3" />}
+                                {st.label}
+                              </button>
+                            ))}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="relative flex items-center w-44">
+                            <input
+                              disabled={!canMark}
+                              value={r.draftRemarks}
+                              onChange={(e) => setRowRemarks(r.student_id, e.target.value)}
+                              placeholder="Add remark..."
+                              className="w-full pl-2.5 pr-7 py-1 text-xs border border-slate-200 rounded-lg bg-slate-50/70 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                            />
+                            <Pencil className="w-3 h-3 text-slate-400 absolute right-2.5 pointer-events-none" />
+                          </div>
+                        </td>
+                        <td className="px-4 py-2.5 text-center">
+                          <span
+                            title={r.whatsapp_queued ? "WhatsApp Alert Queued" : "WhatsApp Alert Ready"}
+                            className={`inline-flex items-center justify-center w-7 h-7 rounded-full border ${
+                              r.whatsapp_queued
+                                ? "bg-emerald-600 border-emerald-600 text-white"
+                                : "bg-emerald-50 border-emerald-200 text-emerald-600"
                             }`}
                           >
-                            {st.id}
-                          </button>
-                        ))}
-                      </div>
-                    </td>
-                    <td className="px-2 py-1.5">
-                      <input
-                        disabled={!canMark}
-                        value={r.draftRemarks}
-                        onChange={(e) => setRowRemarks(r.student_id, e.target.value)}
-                        placeholder="Note..."
-                        className="px-2 py-0.5 border border-slate-300 rounded-sm w-44"
-                      />
-                    </td>
-                    <td className="px-3 py-1.5 text-[11px]">
-                      {r.whatsapp_queued ? (
-                        <span className="inline-flex items-center gap-0.5 text-emerald-700 font-semibold">
-                          <Check className="w-3 h-3" /> Queued
-                        </span>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                            <MessageCircle className="w-3.5 h-3.5" />
+                          </span>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pagination Footer */}
+            {filteredRows.length > 0 && (
+              <div className="px-4 py-3 border-t border-slate-200/80 bg-slate-50/60 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+                <div>
+                  Showing <strong>{startNum}</strong> – <strong>{endNum}</strong> of{" "}
+                  <strong>{filteredRows.length}</strong> students
+                </div>
+                <div className="flex items-center gap-3">
+                  <select
+                    value={pageSize}
+                    onChange={(e) => setPageSize(Number(e.target.value))}
+                    className="px-2.5 py-1 border border-slate-200 rounded-lg bg-white text-slate-700 font-medium"
+                  >
+                    <option value={10}>10 per page</option>
+                    <option value={25}>25 per page</option>
+                    <option value={50}>50 per page</option>
+                    <option value={0}>Show All</option>
+                  </select>
+                  {pageSize > 0 && (
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={page <= 1}
+                        onClick={() => setPage((p) => Math.max(1, p - 1))}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-medium"
+                      >
+                        Prev
+                      </button>
+                      <span className="px-2.5 py-1 rounded-lg bg-blue-600 text-white font-bold">
+                        {page} / {totalPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={page >= totalPages}
+                        onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-medium"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -516,8 +728,8 @@ export default function StudentAttendancePage({ userRole }) {
       {canMark && rows.length > 0 && (
         <div
           className={`sm:hidden fixed ${
-            isTeacher ? "bottom-0" : "bottom-12"
-          } inset-x-0 z-20 bg-white border-t border-slate-300 px-3 py-2.5 flex items-center justify-between gap-3 shadow-lg`}
+            isTeacher ? "bottom-0" : "bottom-14"
+          } inset-x-0 z-20 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-3 shadow-lg`}
         >
           <div className="text-sm font-bold text-slate-800">
             P: <span className="text-emerald-700">{summary.PRESENT}</span> · A:{" "}
@@ -527,7 +739,7 @@ export default function StudentAttendancePage({ userRole }) {
             type="button"
             disabled={saving}
             onClick={handleSave}
-            className="inline-flex items-center justify-center gap-1.5 px-5 py-3 bg-slate-900 text-white text-sm font-bold rounded-md min-h-[44px]"
+            className="inline-flex items-center justify-center gap-1.5 px-5 py-3 bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold rounded-xl min-h-[44px] shadow-xs"
           >
             <Save className="w-4 h-4" />
             {saving ? "Saving..." : `Save Attendance (${rows.length})`}
