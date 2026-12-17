@@ -4,7 +4,7 @@
       "root": "frontend",
       "rewrites": [
         {
-          "source": "/((?!assets/|icons/|manifest\\.webmanifest|sw\\.js|favicon\\.ico).*)",
+          "source": "/((?!assets/|icons/|manifest\\.webmanifest|teacher-manifest\\.webmanifest|sw\\.js|favicon\\.ico).*)",
           "destination": "/index.html"
         }
       ]
