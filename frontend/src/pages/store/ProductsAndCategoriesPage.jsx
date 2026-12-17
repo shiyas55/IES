@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { Download, Edit2, Plus, Upload, X } from "lucide-react";
+import { Download, Edit2, Plus, Sparkles, Upload, X } from "lucide-react";
 import { formatINRCompact, storeApi, studentsApi } from "../../api/storeClient";
+import ProductAvatar, { PRODUCT_SVG_PRESETS } from "../../components/ProductAvatar";
 
 const DEFAULT_SIZES = ["24", "26", "28", "30", "32", "34", "XS", "S", "M", "L", "XL", "XXL"];
 
@@ -23,6 +24,7 @@ export function ProductsPage({ userRole, isSuperAdmin = false }) {
     product_code: "",
     sku: "",
     barcode: "",
+    image_url: "",
     category: categories[0]?.id || "",
     product_type: "GENERAL",
     gender_applicability: "ALL",
@@ -145,6 +147,121 @@ export function ProductsPage({ userRole, isSuperAdmin = false }) {
     }
   };
 
+  const handleLoadSamples = async () => {
+    setMsg("");
+    try {
+      const catList = categories.length ? categories : await storeApi.categories();
+      const pickCat = (...hints) => {
+        const found = catList.find((c) => hints.some((h) => (c.name || "").toLowerCase().includes(h) || c.category_type === h.toUpperCase()));
+        return found?.id || catList[0]?.id;
+      };
+      const samples = [
+        {
+          name: "English Reader Textbook",
+          product_code: "BOOK-ENG-01",
+          sku: "BOOK-ENG-01",
+          category: pickCat("textbook", "book"),
+          product_type: "TEXTBOOK",
+          image_url: "svg:book",
+          unit: "Book",
+          purchase_rate: "110",
+          selling_rate: "150",
+          opening_stock: "40",
+          minimum_stock_level: "5",
+        },
+        {
+          name: "200-Page Ruled Notebook",
+          product_code: "NB-200-01",
+          sku: "NB-200-01",
+          category: pickCat("notebook"),
+          product_type: "NOTEBOOK",
+          image_url: "svg:notebook",
+          unit: "Piece",
+          purchase_rate: "35",
+          selling_rate: "50",
+          opening_stock: "100",
+          minimum_stock_level: "10",
+        },
+        {
+          name: "School Uniform Shirt",
+          product_code: "UNIF-SHIRT-01",
+          sku: "UNIF-SHIRT-01",
+          category: pickCat("shirt", "uniform"),
+          product_type: "UNIFORM",
+          image_url: "svg:uniform",
+          unit: "Piece",
+          purchase_rate: "240",
+          selling_rate: "320",
+          has_variants: true,
+          variants: ["28", "30", "32"].map((sz) => ({
+            size_label: sz,
+            variant_name: `Size ${sz}`,
+            gender: "ALL",
+            sku: `UNIF-SHIRT-01-${sz}`,
+            purchase_rate: "240",
+            selling_rate: "320",
+            opening_stock: "20",
+            minimum_stock_level: "5",
+            is_active: true,
+          })),
+        },
+        {
+          name: "Steel Mess Plate",
+          product_code: "PLATE-ST-01",
+          sku: "PLATE-ST-01",
+          category: pickCat("other", "accessory"),
+          product_type: "GENERAL",
+          image_url: "svg:plate",
+          unit: "Piece",
+          purchase_rate: "90",
+          selling_rate: "130",
+          opening_stock: "35",
+          minimum_stock_level: "5",
+        },
+        {
+          name: "School Bag",
+          product_code: "BAG-IES-01",
+          sku: "BAG-IES-01",
+          category: pickCat("bag", "accessory"),
+          product_type: "GENERAL",
+          image_url: "svg:bag",
+          unit: "Piece",
+          purchase_rate: "420",
+          selling_rate: "550",
+          opening_stock: "25",
+          minimum_stock_level: "5",
+        },
+        {
+          name: "School Belt & Tie Set",
+          product_code: "BELT-TIE-01",
+          sku: "BELT-TIE-01",
+          category: pickCat("belt", "tie", "accessory"),
+          product_type: "GENERAL",
+          image_url: "svg:tie",
+          unit: "Set",
+          purchase_rate: "80",
+          selling_rate: "120",
+          opening_stock: "40",
+          minimum_stock_level: "5",
+        },
+      ];
+      let added = 0;
+      for (const s of samples) {
+        if (!s.category) continue;
+        try {
+          await storeApi.createProduct(s);
+          added += 1;
+        } catch {
+          // ignore if product_code already exists
+        }
+      }
+      setMsg(`Added ${added} sample store product(s) with SVG icons.`);
+      await loadAll();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
   return (
     <div className="space-y-3">
       {msg && (
@@ -205,6 +322,14 @@ export function ProductsPage({ userRole, isSuperAdmin = false }) {
               </label>
               <button
                 type="button"
+                onClick={handleLoadSamples}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border border-blue-300 bg-blue-50 text-blue-900 hover:bg-blue-100 rounded-sm"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Load Sample Items
+              </button>
+              <button
+                type="button"
                 onClick={openCreate}
                 className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white rounded-sm"
               >
@@ -239,12 +364,17 @@ export function ProductsPage({ userRole, isSuperAdmin = false }) {
                   <div className="text-[11px] text-slate-400">{p.sku}</div>
                 </td>
                 <td className="px-2 py-1.5">
-                  <div className="font-semibold text-slate-900">{p.name}</div>
-                  {p.has_variants && (
-                    <div className="text-[11px] text-slate-500">
-                      Sizes: {(p.variants || []).map((v) => `${v.size_label}(${v.available_stock})`).join(", ")}
+                  <div className="flex items-center gap-2">
+                    <ProductAvatar product={p} size="sm" />
+                    <div>
+                      <div className="font-semibold text-slate-900">{p.name}</div>
+                      {p.has_variants && (
+                        <div className="text-[11px] text-slate-500">
+                          Sizes: {(p.variants || []).map((v) => `${v.size_label}(${v.available_stock})`).join(", ")}
+                        </div>
+                      )}
                     </div>
-                  )}
+                  </div>
                 </td>
                 <td className="px-2 py-1.5 text-slate-600">{p.category_name}</td>
                 <td className="px-2 py-1.5 text-slate-600">
@@ -299,6 +429,46 @@ export function ProductsPage({ userRole, isSuperAdmin = false }) {
             </div>
 
             <div className="p-4 overflow-y-auto space-y-3 text-xs">
+              {/* Product SVG Avatar Picker */}
+              <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-sm space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-700">Product Avatar Icon (Book / Uniform / Plate / Bag...)</span>
+                  <div className="flex items-center gap-1.5">
+                    <ProductAvatar product={form} size="sm" />
+                    <span className="text-[11px] text-slate-500">
+                      {form.image_url?.startsWith("svg:") ? form.image_url.slice(4).toUpperCase() : "AUTO"}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, image_url: "" })}
+                    className={`px-2 py-1 rounded-sm border text-[11px] font-semibold ${
+                      !form.image_url ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-700 border-slate-300"
+                    }`}
+                  >
+                    Auto Detect
+                  </button>
+                  {PRODUCT_SVG_PRESETS.map((preset) => {
+                    const active = form.image_url === `svg:${preset.id}`;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => setForm({ ...form, image_url: `svg:${preset.id}` })}
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm border text-[11px] font-medium ${
+                          active ? "border-blue-700 bg-blue-50 text-blue-900 font-bold" : "border-slate-300 bg-white text-slate-700"
+                        }`}
+                      >
+                        <ProductAvatar presetOverride={preset.id} size="xs" />
+                        <span>{preset.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
                   <label className="block font-semibold mb-0.5">Product Name *</label>

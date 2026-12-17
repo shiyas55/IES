@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { formatINRCompact, storeApi, studentsApi } from "../../api/storeClient";
+import ProductAvatar from "../../components/ProductAvatar";
 import ReceiptPrintModal from "../../components/ReceiptPrintModal";
 import StudentAvatar from "../../components/StudentAvatar";
 
@@ -256,6 +257,9 @@ export default function NewBillPage({ isOnline = true, onNavigate, user }) {
           package_id: packageId,
           product_name: product.name,
           product_code: product.product_code,
+          product_type: product.product_type,
+          category_name: product.category_name,
+          image_url: product.image_url || "",
           variant_label: variant ? variant.size_label : product.size || "",
           unit_rate: Number(variant ? variant.selling_rate : product.selling_rate),
           available_stock: avail,
@@ -677,9 +681,10 @@ export default function NewBillPage({ isOnline = true, onNavigate, user }) {
                     key={`rec-${p.id}`}
                     type="button"
                     onClick={() => handleProductClick(p)}
-                    className="px-2.5 py-1.5 text-sm bg-white border border-blue-300 hover:border-blue-700 rounded-sm text-slate-900"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-sm bg-white border border-blue-300 hover:border-blue-700 rounded-sm text-slate-900"
                   >
-                    + {p.name} ({formatINRCompact(p.selling_rate)})
+                    <ProductAvatar product={p} size="xs" />
+                    <span>+ {p.name} ({formatINRCompact(p.selling_rate)})</span>
                   </button>
                 ))}
               </div>
@@ -690,9 +695,9 @@ export default function NewBillPage({ isOnline = true, onNavigate, user }) {
           {sizePickerProduct && (
             <div className="border-2 border-slate-900 bg-slate-50 p-3 rounded-sm">
               <div className="flex items-center justify-between mb-2">
-                <div className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                  <Shirt className="w-4 h-4" />
-                  Select Size for {sizePickerProduct.name}
+                <div className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <ProductAvatar product={sizePickerProduct} size="sm" />
+                  <span>Select Size for {sizePickerProduct.name}</span>
                 </div>
                 <button
                   type="button"
@@ -766,11 +771,16 @@ export default function NewBillPage({ isOnline = true, onNavigate, user }) {
                   filteredProducts.map((p) => (
                     <tr key={p.id} className="hover:bg-slate-50">
                       <td className="px-3 py-2">
-                        <div className="font-semibold text-slate-900">{p.name}</div>
-                        <div className="text-xs text-slate-500">
-                          {p.product_code}
-                          {p.applicable_class_names?.length > 0 && ` · ${p.applicable_class_names.join(", ")}`}
-                          {p.has_variants && ` · ${(p.variants || []).length} sizes`}
+                        <div className="flex items-center gap-2.5">
+                          <ProductAvatar product={p} size="sm" />
+                          <div>
+                            <div className="font-semibold text-slate-900">{p.name}</div>
+                            <div className="text-xs text-slate-500">
+                              {p.product_code}
+                              {p.applicable_class_names?.length > 0 && ` · ${p.applicable_class_names.join(", ")}`}
+                              {p.has_variants && ` · ${(p.variants || []).length} sizes`}
+                            </div>
+                          </div>
                         </div>
                       </td>
                       <td className="px-2.5 py-2 text-slate-600 text-xs">{p.category_name}</td>
@@ -853,10 +863,15 @@ export default function NewBillPage({ isOnline = true, onNavigate, user }) {
                       return (
                         <tr key={item.key}>
                           <td className="px-2.5 py-2">
-                            <div className="font-semibold text-slate-900">{item.product_name}</div>
-                            {item.variant_label && (
-                              <div className="text-xs text-slate-500">Size: {item.variant_label}</div>
-                            )}
+                            <div className="flex items-center gap-2">
+                              <ProductAvatar product={item} size="xs" />
+                              <div>
+                                <div className="font-semibold text-slate-900">{item.product_name}</div>
+                                {item.variant_label && (
+                                  <div className="text-xs text-slate-500">Size: {item.variant_label}</div>
+                                )}
+                              </div>
+                            </div>
                           </td>
                           <td className="px-1.5 py-2 text-center">
                             <div className="inline-flex items-center border border-slate-300 rounded-sm">
