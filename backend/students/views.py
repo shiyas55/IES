@@ -606,11 +606,16 @@ def students_export_csv_view(request):
 @api_view(["GET"])
 @permission_classes([CanMarkStudentAttendance])
 def student_attendance_list_view(request):
-    target_date_raw = request.query_params.get("date")
-    try:
-        target_date = datetime.strptime(target_date_raw, "%Y-%m-%d").date() if target_date_raw else timezone.localdate()
-    except ValueError:
+    role = get_user_role(request.user)
+    is_teacher = role == UserProfile.ROLE_TEACHER
+    if is_teacher:
         target_date = timezone.localdate()
+    else:
+        target_date_raw = request.query_params.get("date")
+        try:
+            target_date = datetime.strptime(target_date_raw, "%Y-%m-%d").date() if target_date_raw else timezone.localdate()
+        except ValueError:
+            target_date = timezone.localdate()
 
     class_id = request.query_params.get("class_id")
     division_id = request.query_params.get("division_id")
@@ -618,8 +623,7 @@ def student_attendance_list_view(request):
     students_qs = Student.objects.filter(status=Student.STATUS_ACTIVE).select_related(
         "current_class", "division", "guardian"
     )
-    role = get_user_role(request.user)
-    if role == UserProfile.ROLE_TEACHER:
+    if is_teacher:
         div_ids = _teacher_assigned_division_ids(request.user)
         if not div_ids:
             return Response({"date": target_date.isoformat(), "rows": []})
@@ -629,7 +633,7 @@ def student_attendance_list_view(request):
     if division_id:
         students_qs = students_qs.filter(division_id=division_id)
 
-    students = list(students_qs[:500])
+    students = list(students_qs.order_by("full_name", "admission_number")[:500])
     existing_map = {
         str(rec.student_id): rec
         for rec in StudentAttendance.objects.filter(
@@ -644,20 +648,20 @@ def student_attendance_list_view(request):
         g = getattr(stu, "guardian", None)
         rows.append({
             "student_id": str(stu.id),
-            "admission_number": stu.admission_number,
+            "admission_number": "" if is_teacher else stu.admission_number,
             "full_name": stu.full_name,
-            "roll_number": stu.roll_number,
+            "roll_number": "" if is_teacher else stu.roll_number,
             "class_id": str(stu.current_class_id) if stu.current_class_id else None,
             "class_name": stu.current_class.name if stu.current_class else "",
             "division_id": str(stu.division_id) if stu.division_id else None,
             "division_name": stu.division.name if stu.division else "",
-            "whatsapp_number": stu.whatsapp_number,
-            "whatsapp_consent": stu.whatsapp_consent,
-            "guardian_mobile": g.primary_mobile() if g else "",
-            "has_photo": (not os.getenv("VERCEL")) and bool(stu.photo_filename),
+            "whatsapp_number": "" if is_teacher else stu.whatsapp_number,
+            "whatsapp_consent": False if is_teacher else stu.whatsapp_consent,
+            "guardian_mobile": "" if is_teacher else (g.primary_mobile() if g else ""),
+            "has_photo": False if is_teacher else ((not os.getenv("VERCEL")) and bool(stu.photo_filename)),
             "attendance_date": target_date.isoformat(),
             "status": rec.status if rec else "UNMARKED",
-            "remarks": rec.remarks if rec else "",
+            "remarks": "" if is_teacher else (rec.remarks if rec else ""),
             "whatsapp_queued": rec.whatsapp_queued if rec else False,
         })
     return Response({"date": target_date.isoformat(), "rows": rows})
@@ -666,36 +670,47 @@ def student_attendance_list_view(request):
 @api_view(["POST"])
 @permission_classes([CanMarkStudentAttendance])
 def mark_student_attendance_view(request):
+    role = get_user_role(request.user)
+    is_teacher = role == UserProfile.ROLE_TEACHER
+    today = timezone.localdate()
     target_date_raw = request.data.get("date")
     try:
-        target_date = datetime.strptime(target_date_raw, "%Y-%m-%d").date() if target_date_raw else timezone.localdate()
+        target_date = datetime.strptime(target_date_raw, "%Y-%m-%d").date() if target_date_raw else today
     except ValueError:
-        target_date = timezone.localdate()
+        target_date = today
+
+    if is_teacher and target_date != today:
+        return Response({"detail": "Teachers can only mark today's attendance (past/future dates are locked)."}, status=403)
 
     entries = request.data.get("entries") or []
     queue_absent_whatsapp = bool(request.data.get("queue_absent_whatsapp", True))
     if not entries:
         return Response({"detail": "Attendance entries are required."}, status=400)
 
+    allowed_statuses = (
+        {StudentAttendance.STATUS_PRESENT, StudentAttendance.STATUS_ABSENT}
+        if is_teacher
+        else {
+            StudentAttendance.STATUS_PRESENT,
+            StudentAttendance.STATUS_ABSENT,
+            StudentAttendance.STATUS_LEAVE,
+            StudentAttendance.STATUS_LATE,
+        }
+    )
+
     saved = 0
     queued_wa = 0
-    role = get_user_role(request.user)
-    teacher_div_ids = _teacher_assigned_division_ids(request.user) if role == UserProfile.ROLE_TEACHER else None
+    teacher_div_ids = _teacher_assigned_division_ids(request.user) if is_teacher else None
     with transaction.atomic():
         for item in entries:
             sid = item.get("student_id")
             st_code = str(item.get("status") or "").upper()
-            if st_code not in {
-                StudentAttendance.STATUS_PRESENT,
-                StudentAttendance.STATUS_ABSENT,
-                StudentAttendance.STATUS_LEAVE,
-                StudentAttendance.STATUS_LATE,
-            }:
+            if st_code not in allowed_statuses:
                 continue
             stu = Student.objects.select_related("current_class", "division", "guardian").filter(pk=sid).first()
             if not stu:
                 continue
-            if role == UserProfile.ROLE_TEACHER and (not teacher_div_ids or stu.division_id not in teacher_div_ids):
+            if is_teacher and (not teacher_div_ids or stu.division_id not in teacher_div_ids):
                 continue
 
             rec, _ = StudentAttendance.objects.update_or_create(
@@ -705,7 +720,7 @@ def mark_student_attendance_view(request):
                     "school_class": stu.current_class,
                     "division": stu.division,
                     "status": st_code,
-                    "remarks": str(item.get("remarks") or "").strip(),
+                    "remarks": "" if is_teacher else str(item.get("remarks") or "").strip(),
                     "marked_by": request.user,
                     "marked_by_username": request.user.username,
                 },

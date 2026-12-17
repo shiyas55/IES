@@ -11,8 +11,10 @@ function formatClassDiv(clsName, divName) {
 }
 
 export default function StudentAttendancePage({ userRole }) {
+  const isTeacher = userRole === "TEACHER";
   const canMark = ["ADMIN", "TEACHER"].includes(userRole);
-  const [date, setDate] = useState(new Date().toLocaleDateString("en-CA"));
+  const todayIso = new Date().toLocaleDateString("en-CA");
+  const [date, setDate] = useState(todayIso);
   const [classes, setClasses] = useState([]);
   const [classId, setClassId] = useState("");
   const [divisionId, setDivisionId] = useState("");
@@ -36,17 +38,24 @@ export default function StudentAttendancePage({ userRole }) {
     });
   }, []);
 
+  const activeDate = isTeacher ? todayIso : date;
+
   const loadList = () => {
     if (!classId) return;
     setLoading(true);
     studentsApi
-      .attendanceList({ date, class_id: classId, division_id: divisionId })
+      .attendanceList({ date: activeDate, class_id: classId, division_id: divisionId })
       .then((res) =>
         setRows(
           (res.rows || []).map((r) => ({
             ...r,
-            draftStatus: r.status === "UNMARKED" ? "PRESENT" : r.status,
-            draftRemarks: r.remarks || "",
+            draftStatus:
+              r.status === "UNMARKED"
+                ? "PRESENT"
+                : isTeacher && !["PRESENT", "ABSENT"].includes(r.status)
+                ? "PRESENT"
+                : r.status,
+            draftRemarks: isTeacher ? "" : r.remarks || "",
           }))
         )
       )
@@ -56,7 +65,7 @@ export default function StudentAttendancePage({ userRole }) {
 
   useEffect(() => {
     if (classId) loadList();
-  }, [date, classId, divisionId]);
+  }, [activeDate, classId, divisionId]);
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -98,16 +107,18 @@ export default function StudentAttendancePage({ userRole }) {
     setMsg("");
     try {
       const res = await studentsApi.markAttendance({
-        date,
-        queue_absent_whatsapp: queueWa,
+        date: activeDate,
+        queue_absent_whatsapp: isTeacher ? true : queueWa,
         entries: rows.map((r) => ({
           student_id: r.student_id,
-          status: r.draftStatus,
-          remarks: r.draftRemarks,
+          status: isTeacher && !["PRESENT", "ABSENT"].includes(r.draftStatus) ? "PRESENT" : r.draftStatus,
+          remarks: isTeacher ? "" : r.draftRemarks,
         })),
       });
       setMsg(
-        `Saved attendance for ${res.saved_count} students · WhatsApp absence alerts queued: ${res.whatsapp_queued_count}.`
+        isTeacher
+          ? `Saved attendance for ${res.saved_count} students.`
+          : `Saved attendance for ${res.saved_count} students · WhatsApp absence alerts queued: ${res.whatsapp_queued_count}.`
       );
       loadList();
     } catch (err) {
@@ -118,9 +129,13 @@ export default function StudentAttendancePage({ userRole }) {
   };
 
   const clsObj = classes.find((c) => c.id === classId);
+  const singleAssignedClass = isTeacher && classes.length === 1 && (clsObj?.divisions?.length || 0) <= 1;
+  const assignedLabel = clsObj
+    ? formatClassDiv(clsObj.name, clsObj.divisions?.find((d) => d.id === divisionId)?.name || clsObj.divisions?.[0]?.name)
+    : "No Assigned Class";
 
   return (
-    <div className="space-y-3 pb-16 sm:pb-4">
+    <div className="space-y-3 pb-20 sm:pb-4">
       {msg && (
         <div className="px-3 py-2 bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-semibold flex items-center gap-2 rounded-sm">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -132,46 +147,62 @@ export default function StudentAttendancePage({ userRole }) {
       <div className="bg-white border border-slate-200 rounded-sm p-3 space-y-2.5 text-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 flex-1">
-            <input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="px-2.5 py-1.5 border border-slate-300 rounded-sm font-medium bg-white"
-            />
-            <select
-              value={classId}
-              onChange={(e) => {
-                setClassId(e.target.value);
-                setDivisionId("");
-              }}
-              className="px-2.5 py-1.5 border border-slate-300 rounded-sm bg-white font-semibold"
-            >
-              {classes.length === 0 && <option value="">No Assigned Class</option>}
-              {classes.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={divisionId}
-              onChange={(e) => setDivisionId(e.target.value)}
-              className="px-2.5 py-1.5 border border-slate-300 rounded-sm bg-white"
-            >
-              <option value="">All Divisions</option>
-              {(clsObj?.divisions || []).map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                </option>
-              ))}
-            </select>
-            <div className="relative flex-1 min-w-[160px] max-w-xs">
+            {isTeacher ? (
+              <span className="px-2.5 py-1.5 border border-slate-200 bg-slate-50 rounded-sm font-semibold text-xs text-slate-800">
+                Today: {todayIso}
+              </span>
+            ) : (
+              <input
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="px-2.5 py-1.5 border border-slate-300 rounded-sm font-medium bg-white"
+              />
+            )}
+
+            {singleAssignedClass ? (
+              <span className="px-2.5 py-1.5 border border-blue-200 bg-blue-50 text-blue-900 rounded-sm font-bold text-xs">
+                {assignedLabel}
+              </span>
+            ) : (
+              <>
+                <select
+                  value={classId}
+                  onChange={(e) => {
+                    setClassId(e.target.value);
+                    setDivisionId("");
+                  }}
+                  className="px-2.5 py-1.5 border border-slate-300 rounded-sm bg-white font-semibold"
+                >
+                  {classes.length === 0 && <option value="">No Assigned Class</option>}
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={divisionId}
+                  onChange={(e) => setDivisionId(e.target.value)}
+                  className="px-2.5 py-1.5 border border-slate-300 rounded-sm bg-white"
+                >
+                  {!isTeacher && <option value="">All Divisions</option>}
+                  {(clsObj?.divisions || []).map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
+
+            <div className="relative flex-1 min-w-[140px] max-w-xs">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search student / roll..."
+                placeholder={isTeacher ? "Search student name..." : "Search student / roll..."}
                 className="w-full pl-8 pr-2 py-1.5 border border-slate-300 rounded-sm"
               />
             </div>
@@ -179,14 +210,16 @@ export default function StudentAttendancePage({ userRole }) {
 
           {canMark && (
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={markAllPresent}
-                disabled={rows.length === 0}
-                className="px-2.5 py-1.5 border border-slate-300 bg-slate-50 hover:bg-slate-100 font-semibold rounded-sm"
-              >
-                Mark All Present
-              </button>
+              {!isTeacher && (
+                <button
+                  type="button"
+                  onClick={markAllPresent}
+                  disabled={rows.length === 0}
+                  className="px-2.5 py-1.5 border border-slate-300 bg-slate-50 hover:bg-slate-100 font-semibold rounded-sm"
+                >
+                  Mark All Present
+                </button>
+              )}
               <button
                 type="button"
                 disabled={saving || rows.length === 0}
@@ -212,15 +245,19 @@ export default function StudentAttendancePage({ userRole }) {
             <span className="px-2 py-0.5 bg-red-50 border border-red-200 text-red-800 rounded-sm font-semibold">
               Absent: {summary.ABSENT}
             </span>
-            <span className="px-2 py-0.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-sm font-semibold">
-              Leave: {summary.LEAVE}
-            </span>
-            <span className="px-2 py-0.5 bg-blue-50 border border-blue-200 text-blue-800 rounded-sm font-semibold">
-              Late: {summary.LATE}
-            </span>
+            {!isTeacher && (
+              <>
+                <span className="px-2 py-0.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-sm font-semibold">
+                  Leave: {summary.LEAVE}
+                </span>
+                <span className="px-2 py-0.5 bg-blue-50 border border-blue-200 text-blue-800 rounded-sm font-semibold">
+                  Late: {summary.LATE}
+                </span>
+              </>
+            )}
           </div>
 
-          {canMark && (
+          {canMark && !isTeacher && (
             <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 font-medium">
               <input
                 type="checkbox"
@@ -243,6 +280,39 @@ export default function StudentAttendancePage({ userRole }) {
           <div className="bg-white border border-slate-200 p-6 text-center text-xs text-slate-500 rounded-sm">
             No students found in this class.
           </div>
+        ) : isTeacher ? (
+          filteredRows.map((r) => (
+            <div
+              key={r.student_id}
+              className="bg-white border border-slate-200 rounded-sm px-3 py-2.5 flex items-center justify-between gap-3"
+            >
+              <div className="text-sm font-bold text-slate-900 truncate flex-1">{r.full_name}</div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setRowStatus(r.student_id, "PRESENT")}
+                  className={`px-3 py-1.5 text-xs font-bold border rounded-sm ${
+                    r.draftStatus === "PRESENT"
+                      ? "bg-emerald-700 text-white border-emerald-700"
+                      : "bg-slate-50 text-slate-700 border-slate-300"
+                  }`}
+                >
+                  Present
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRowStatus(r.student_id, "ABSENT")}
+                  className={`px-3 py-1.5 text-xs font-bold border rounded-sm ${
+                    r.draftStatus === "ABSENT"
+                      ? "bg-red-700 text-white border-red-700"
+                      : "bg-slate-50 text-slate-700 border-slate-300"
+                  }`}
+                >
+                  Absent
+                </button>
+              </div>
+            </div>
+          ))
         ) : (
           filteredRows.map((r) => (
             <div key={r.student_id} className="bg-white border border-slate-200 rounded-sm p-3 space-y-2">
@@ -301,95 +371,148 @@ export default function StudentAttendancePage({ userRole }) {
 
       {/* Desktop Compact ERP Table */}
       <div className="hidden md:block bg-white border border-slate-200 rounded-sm overflow-x-auto">
-        <table className="w-full text-sm border-collapse">
-          <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
-            <tr>
-              <th className="text-left px-3 py-2 font-semibold">Roll</th>
-              <th className="text-left px-2 py-2 font-semibold">Adm No</th>
-              <th className="text-left px-2 py-2 font-semibold">Student Name</th>
-              <th className="text-left px-2 py-2 font-semibold">Class</th>
-              <th className="text-left px-2 py-2 font-semibold">Attendance Status</th>
-              <th className="text-left px-2 py-2 font-semibold">Remarks</th>
-              <th className="text-left px-3 py-2 font-semibold">WA Alert</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {loading ? (
+        {isTeacher ? (
+          <table className="w-full text-sm border-collapse">
+            <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
               <tr>
-                <td colSpan={7} className="px-3 py-8 text-center text-slate-500">
-                  Loading class register...
-                </td>
+                <th className="text-left px-3 py-2 font-semibold">Student Name</th>
+                <th className="text-right px-3 py-2 font-semibold">Present / Absent</th>
               </tr>
-            ) : filteredRows.length === 0 ? (
-              <tr>
-                <td colSpan={7} className="px-3 py-8 text-center text-slate-500">
-                  No students found in this class.
-                </td>
-              </tr>
-            ) : (
-              filteredRows.map((r) => (
-                <tr key={r.student_id} className="hover:bg-slate-50">
-                  <td className="px-3 py-1.5 font-mono">{r.roll_number || "—"}</td>
-                  <td className="px-2 py-1.5 font-mono">{r.admission_number}</td>
-                  <td className="px-2 py-1.5 font-semibold text-slate-900">
-                    <div className="flex items-center gap-2">
-                      <StudentAvatar studentId={r.student_id} hasPhoto={r.has_photo} name={r.full_name} size="sm" />
-                      <span>{r.full_name}</span>
-                    </div>
-                  </td>
-                  <td className="px-2 py-1.5">{formatClassDiv(r.class_name, r.division_name)}</td>
-                  <td className="px-2 py-1.5">
-                    <div className="inline-flex gap-1">
-                      {[
-                        { id: "PRESENT", activeCls: "bg-emerald-700 text-white border-emerald-700" },
-                        { id: "ABSENT", activeCls: "bg-red-700 text-white border-red-700" },
-                        { id: "LEAVE", activeCls: "bg-amber-600 text-white border-amber-600" },
-                        { id: "LATE", activeCls: "bg-blue-700 text-white border-blue-700" },
-                      ].map((st) => (
-                        <button
-                          key={st.id}
-                          type="button"
-                          disabled={!canMark}
-                          onClick={() => setRowStatus(r.student_id, st.id)}
-                          className={`px-2 py-0.5 text-[11px] font-semibold border rounded-sm ${
-                            r.draftStatus === st.id
-                              ? st.activeCls
-                              : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
-                          }`}
-                        >
-                          {st.id}
-                        </button>
-                      ))}
-                    </div>
-                  </td>
-                  <td className="px-2 py-1.5">
-                    <input
-                      disabled={!canMark}
-                      value={r.draftRemarks}
-                      onChange={(e) => setRowRemarks(r.student_id, e.target.value)}
-                      placeholder="Note..."
-                      className="px-2 py-0.5 border border-slate-300 rounded-sm w-44"
-                    />
-                  </td>
-                  <td className="px-3 py-1.5 text-[11px]">
-                    {r.whatsapp_queued ? (
-                      <span className="inline-flex items-center gap-0.5 text-emerald-700 font-semibold">
-                        <Check className="w-3 h-3" /> Queued
-                      </span>
-                    ) : (
-                      "—"
-                    )}
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {loading ? (
+                <tr>
+                  <td colSpan={2} className="px-3 py-8 text-center text-slate-500">
+                    Loading class register...
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+              ) : filteredRows.length === 0 ? (
+                <tr>
+                  <td colSpan={2} className="px-3 py-8 text-center text-slate-500">
+                    No students found in this class.
+                  </td>
+                </tr>
+              ) : (
+                filteredRows.map((r) => (
+                  <tr key={r.student_id} className="hover:bg-slate-50">
+                    <td className="px-3 py-2 font-semibold text-slate-900">{r.full_name}</td>
+                    <td className="px-3 py-2 text-right">
+                      <div className="inline-flex gap-1.5">
+                        {[
+                          { id: "PRESENT", label: "Present", activeCls: "bg-emerald-700 text-white border-emerald-700" },
+                          { id: "ABSENT", label: "Absent", activeCls: "bg-red-700 text-white border-red-700" },
+                        ].map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => setRowStatus(r.student_id, st.id)}
+                            className={`px-3 py-1 text-xs font-semibold border rounded-sm ${
+                              r.draftStatus === st.id
+                                ? st.activeCls
+                                : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+                            }`}
+                          >
+                            {st.label}
+                          </button>
+                        ))}
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        ) : (
+          <table className="w-full text-sm border-collapse">
+            <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
+              <tr>
+                <th className="text-left px-3 py-2 font-semibold">Roll</th>
+                <th className="text-left px-2 py-2 font-semibold">Adm No</th>
+                <th className="text-left px-2 py-2 font-semibold">Student Name</th>
+                <th className="text-left px-2 py-2 font-semibold">Class</th>
+                <th className="text-left px-2 py-2 font-semibold">Attendance Status</th>
+                <th className="text-left px-2 py-2 font-semibold">Remarks</th>
+                <th className="text-left px-3 py-2 font-semibold">WA Alert</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="px-3 py-8 text-center text-slate-500">
+                    Loading class register...
+                  </td>
+                </tr>
+              ) : filteredRows.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-3 py-8 text-center text-slate-500">
+                    No students found in this class.
+                  </td>
+                </tr>
+              ) : (
+                filteredRows.map((r) => (
+                  <tr key={r.student_id} className="hover:bg-slate-50">
+                    <td className="px-3 py-1.5 font-mono">{r.roll_number || "—"}</td>
+                    <td className="px-2 py-1.5 font-mono">{r.admission_number}</td>
+                    <td className="px-2 py-1.5 font-semibold text-slate-900">
+                      <div className="flex items-center gap-2">
+                        <StudentAvatar studentId={r.student_id} hasPhoto={r.has_photo} name={r.full_name} size="sm" />
+                        <span>{r.full_name}</span>
+                      </div>
+                    </td>
+                    <td className="px-2 py-1.5">{formatClassDiv(r.class_name, r.division_name)}</td>
+                    <td className="px-2 py-1.5">
+                      <div className="inline-flex gap-1">
+                        {[
+                          { id: "PRESENT", activeCls: "bg-emerald-700 text-white border-emerald-700" },
+                          { id: "ABSENT", activeCls: "bg-red-700 text-white border-red-700" },
+                          { id: "LEAVE", activeCls: "bg-amber-600 text-white border-amber-600" },
+                          { id: "LATE", activeCls: "bg-blue-700 text-white border-blue-700" },
+                        ].map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            disabled={!canMark}
+                            onClick={() => setRowStatus(r.student_id, st.id)}
+                            className={`px-2 py-0.5 text-[11px] font-semibold border rounded-sm ${
+                              r.draftStatus === st.id
+                                ? st.activeCls
+                                : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+                            }`}
+                          >
+                            {st.id}
+                          </button>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <input
+                        disabled={!canMark}
+                        value={r.draftRemarks}
+                        onChange={(e) => setRowRemarks(r.student_id, e.target.value)}
+                        placeholder="Note..."
+                        className="px-2 py-0.5 border border-slate-300 rounded-sm w-44"
+                      />
+                    </td>
+                    <td className="px-3 py-1.5 text-[11px]">
+                      {r.whatsapp_queued ? (
+                        <span className="inline-flex items-center gap-0.5 text-emerald-700 font-semibold">
+                          <Check className="w-3 h-3" /> Queued
+                        </span>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        )}
       </div>
 
       {/* Sticky Mobile PWA Save Bar */}
       {canMark && rows.length > 0 && (
-        <div className="sm:hidden fixed bottom-12 inset-x-0 z-20 bg-white border-t border-slate-300 px-3 py-2 flex items-center justify-between gap-2">
+        <div className={`sm:hidden fixed ${isTeacher ? "bottom-0" : "bottom-12"} inset-x-0 z-20 bg-white border-t border-slate-300 px-3 py-2 flex items-center justify-between gap-2`}>
           <div className="text-xs font-semibold text-slate-700">
             P: {summary.PRESENT} · A: <span className="text-red-700">{summary.ABSENT}</span>
           </div>

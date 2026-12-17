@@ -52,7 +52,8 @@ function pageIdFromPath(pathname, role) {
   if (byPath) return byPath.id;
   if (role === "REPORT_VIEWER") return "reports";
   if (role === "OFFICIAL") return "daily";
-  if (role === "STOREKEEPER" || role === "TEACHER") return "store_billing";
+  if (role === "TEACHER") return "student_attendance";
+  if (role === "STOREKEEPER") return "store_billing";
   if (role === "ACCOUNTANT") return "store_payments";
   return "dashboard";
 }
@@ -256,12 +257,16 @@ export default function App() {
   }
 
   const isReportOnly = user?.role === "REPORT_VIEWER";
+  const isTeacherOnly = user?.role === "TEACHER";
   const isOfficial = user?.role === "OFFICIAL";
   const isSuperAdmin = Boolean(user?.is_superuser);
 
   const renderPage = () => {
     if (isReportOnly) {
       return <ReportsPage selectedDate={selectedDate} userRole={user.role} />;
+    }
+    if (isTeacherOnly) {
+      return <StudentAttendancePage userRole={user.role} />;
     }
     if (isOfficial && !["daily", "late", "absentees", "early", "reports"].includes(activePage)) {
       return (
@@ -400,10 +405,14 @@ export default function App() {
 
   return (
     <Layout
-      activePage={isReportOnly ? "reports" : activePage}
+      activePage={isReportOnly ? "reports" : isTeacherOnly ? "student_attendance" : activePage}
       onNavigate={(page) => {
         if (isReportOnly) {
           navigateTo("reports");
+          return;
+        }
+        if (isTeacherOnly) {
+          navigateTo("student_attendance");
           return;
         }
         if (page !== "daily") setDeptFilter("");

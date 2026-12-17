@@ -12,13 +12,13 @@ export default function LoginPage({ onLoginSuccess, portalMode = "DEFAULT", onSw
   const isOfficialLogin = portalMode === "OFFICIAL";
 
   const title = isTeacherLogin
-    ? "Class Teacher Portal Sign In"
+    ? "Class Teacher Attendance"
     : isOfficialLogin
     ? "Official Attendance Portal Sign In"
     : "Irshad English School";
 
   const subtitle = isTeacherLogin
-    ? "Melattur · My Class Students, Attendance & Billing"
+    ? "Melattur · My Class Daily Attendance Only"
     : isOfficialLogin
     ? "Melattur · Teacher Attendance Views Only"
     : "Melattur · Store, Student & Attendance ERP";
@@ -48,9 +48,11 @@ export default function LoginPage({ onLoginSuccess, portalMode = "DEFAULT", onSw
     <div className="min-h-screen bg-[#0f172a] flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white rounded-sm shadow-lg border border-slate-200 p-7">
         <div className="flex items-center gap-3 mb-6">
-          <div className="w-11 h-11 rounded-sm bg-blue-700 text-white flex items-center justify-center shrink-0">
-            <School className="w-6 h-6" />
-          </div>
+          <img
+            src="/icons/icon-192.png"
+            alt="Irshad English School Logo"
+            className="w-11 h-11 rounded-sm object-contain bg-white border border-slate-200 p-0.5 shrink-0"
+          />
           <div>
             <h1 className="text-lg font-bold text-slate-900 leading-tight">{title}</h1>
             <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>

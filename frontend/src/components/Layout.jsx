@@ -109,10 +109,7 @@ export function getAllowedNavItems(role) {
     );
   }
   if (role === "TEACHER") {
-    return [
-      ...STORE_NAV_ITEMS.filter((n) => ["store_billing", "store_sales"].includes(n.id)),
-      ...STUDENTS_NAV_ITEMS,
-    ];
+    return STUDENTS_NAV_ITEMS.filter((n) => n.id === "student_attendance");
   }
   if (role === "PRINCIPAL") {
     return [
@@ -171,6 +168,8 @@ export default function Layout({
 
   const role = user?.role || "VIEWER";
   const isReportOnly = role === "REPORT_VIEWER";
+  const isTeacherOnly = role === "TEACHER";
+  const isSingleView = isReportOnly || isTeacherOnly;
   const allowedItems = getAllowedNavItems(role);
 
   const activeNav = allowedItems.find((n) => n.id === activePage) || allowedItems[0];
@@ -318,15 +317,28 @@ export default function Layout({
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
         <header className="h-12 shrink-0 bg-white border-b border-slate-200 px-3 sm:px-4 flex items-center justify-between gap-2 z-20">
           <div className="flex items-center gap-2 min-w-0">
-            <button
-              className="lg:hidden p-1.5 rounded-sm border border-slate-200 text-slate-700 shrink-0"
-              onClick={() => setSidebarOpen(true)}
-              aria-label="Open navigation"
-            >
-              <Menu className="w-4 h-4" />
-            </button>
+            {!isSingleView && (
+              <button
+                className="lg:hidden p-1.5 rounded-sm border border-slate-200 text-slate-700 shrink-0"
+                onClick={() => setSidebarOpen(true)}
+                aria-label="Open navigation"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+            )}
+            {isTeacherOnly && (
+              <img
+                src="/icons/icon-192.png"
+                alt="IES Logo"
+                className="w-7 h-7 rounded-sm object-contain border border-slate-200 bg-white shrink-0"
+              />
+            )}
             <h2 className="text-base font-bold text-slate-900 truncate">
-              {activePortal === "store" ? `School Store · ${activeNav?.label}` : activeNav?.label || "Dashboard"}
+              {isTeacherOnly
+                ? "Class Attendance"
+                : activePortal === "store"
+                ? `School Store · ${activeNav?.label}`
+                : activeNav?.label || "Dashboard"}
             </h2>
           </div>
 
@@ -336,18 +348,20 @@ export default function Layout({
                 Offline
               </span>
             )}
-            <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-sm text-[11px] font-semibold border ${
-                isConnected
-                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                  : "bg-amber-50 text-amber-800 border-amber-200"
-              }`}
-            >
-              {isConnected ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
-              <span className="hidden sm:inline">{isConnected ? "Connected" : "Disconnected"}</span>
-              <span className="hidden md:inline text-slate-400">·</span>
-              <span className="hidden md:inline">{modeLabel}</span>
-            </span>
+            {!isTeacherOnly && (
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-sm text-[11px] font-semibold border ${
+                  isConnected
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    : "bg-amber-50 text-amber-800 border-amber-200"
+                }`}
+              >
+                {isConnected ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
+                <span className="hidden sm:inline">{isConnected ? "Connected" : "Disconnected"}</span>
+                <span className="hidden md:inline text-slate-400">·</span>
+                <span className="hidden md:inline">{modeLabel}</span>
+              </span>
+            )}
 
             {lastUpdatedAt && (
               <span className="hidden xl:inline text-[11px] text-slate-500">
@@ -387,15 +401,27 @@ export default function Layout({
                 <span className="hidden sm:inline">{syncing ? "Syncing..." : "Sync Now"}</span>
               </button>
             )}
+
+            {isSingleView && (
+              <button
+                type="button"
+                onClick={onLogout}
+                title="Sign Out"
+                className="lg:hidden inline-flex items-center gap-1 px-2 py-1 rounded-sm border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+              >
+                <LogOut className="w-3 h-3" />
+                <span>Sign Out</span>
+              </button>
+            )}
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-3 sm:p-4 pb-16 lg:pb-4">
+        <main className={`flex-1 overflow-y-auto p-3 sm:p-4 ${isSingleView ? "pb-20" : "pb-16 lg:pb-4"}`}>
           <div className="max-w-[1600px] w-full mx-auto">{children}</div>
         </main>
 
         {/* Compact Mobile Bottom Nav */}
-        {!isReportOnly && (
+        {!isSingleView && (
           <nav
             aria-label="Mobile Navigation"
             className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 px-1 py-1 flex items-center justify-around"

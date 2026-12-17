@@ -470,4 +470,61 @@ class GJSchoolStudentSyncTests(TestCase):
         self.assertEqual(r_xlsx.json()["valid_count"], 1)
         self.assertEqual(r_xlsx.json()["preview_rows"][0]["admission_number"], "1002")
 
+    def test_teacher_mobile_attendance_today_present_absent_only(self):
+        from django.utils import timezone
+
+        ay = AcademicYear.objects.create(name="2026-27", is_current=True)
+        cls1 = SchoolClass.objects.create(name="Class 1", display_order=1)
+        div_a = Division.objects.create(school_class=cls1, name="A", class_teacher=self.teacher)
+        div_b = Division.objects.create(school_class=cls1, name="B")
+        s1 = Student.objects.create(admission_number="501", full_name="Amina C1", current_class=cls1, division=div_a, academic_year=ay)
+        s2 = Student.objects.create(admission_number="502", full_name="Other Div", current_class=cls1, division=div_b, academic_year=ay)
+
+        self.client.force_authenticate(user=self.teacher)
+        # List returns ONLY own class students, stripped of sensitive contact metadata
+        list_resp = self.client.get("/api/students/attendance/?date=2025-01-01")
+        self.assertEqual(list_resp.status_code, 200)
+        self.assertEqual(list_resp.json()["date"], timezone.localdate().isoformat())
+        rows = list_resp.json()["rows"]
+        self.assertEqual([r["full_name"] for r in rows], ["Amina C1"])
+        self.assertEqual(rows[0]["admission_number"], "")
+        self.assertEqual(rows[0]["guardian_mobile"], "")
+
+        # Past date rejected
+        past_resp = self.client.post(
+            "/api/students/attendance/mark/",
+            {"date": "2025-01-01", "entries": [{"student_id": str(s1.id), "status": "ABSENT"}]},
+            format="json",
+        )
+        self.assertEqual(past_resp.status_code, 403)
+
+        # Today accepts PRESENT/ABSENT only, drops LEAVE/LATE & remarks, ignores other division
+        today_resp = self.client.post(
+            "/api/students/attendance/mark/",
+            {
+                "date": timezone.localdate().isoformat(),
+                "entries": [
+                    {"student_id": str(s1.id), "status": "ABSENT", "remarks": "Blocked remark"},
+                    {"student_id": str(s2.id), "status": "PRESENT"},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(today_resp.status_code, 200)
+        self.assertEqual(today_resp.json()["saved_count"], 1)
+        rec = StudentAttendance.objects.get(student=s1, attendance_date=timezone.localdate())
+        self.assertEqual(rec.status, StudentAttendance.STATUS_ABSENT)
+        self.assertEqual(rec.remarks, "")
+
+        leave_resp = self.client.post(
+            "/api/students/attendance/mark/",
+            {
+                "date": timezone.localdate().isoformat(),
+                "entries": [{"student_id": str(s1.id), "status": "LEAVE"}],
+            },
+            format="json",
+        )
+        self.assertEqual(leave_resp.status_code, 200)
+        self.assertEqual(leave_resp.json()["saved_count"], 0)
+
 
