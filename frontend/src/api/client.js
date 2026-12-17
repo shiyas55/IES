@@ -32,7 +32,7 @@ export function setStoredToken(token) {
   try {
     if (token) {
       localStorage.setItem("ies_auth_token", token);
-      document.cookie = `${TOKEN_COOKIE}=${encodeURIComponent(token)}; path=/; max-age=31536000; SameSite=Lax`;
+      document.cookie = `${TOKEN_COOKIE}=${encodeURIComponent(token)}; path=/; max-age=315360000; Expires=Fri, 31 Dec 2038 23:59:59 GMT; SameSite=Lax`;
     } else {
       localStorage.removeItem("ies_auth_token");
       localStorage.removeItem(USER_KEY);

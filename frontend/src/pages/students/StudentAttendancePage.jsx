@@ -281,19 +281,21 @@ export default function StudentAttendancePage({ userRole }) {
             No students found in this class.
           </div>
         ) : isTeacher ? (
-          filteredRows.map((r) => (
+          filteredRows.map((r, idx) => (
             <div
               key={r.student_id}
-              className="bg-white border border-slate-200 rounded-sm px-3 py-2.5 flex items-center justify-between gap-3"
+              className="bg-white border border-slate-200 rounded-md p-3.5 space-y-2.5 shadow-xs"
             >
-              <div className="text-sm font-bold text-slate-900 truncate flex-1">{r.full_name}</div>
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="text-base font-bold text-slate-900 leading-snug break-words">
+                {idx + 1}. {r.full_name}
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
                   onClick={() => setRowStatus(r.student_id, "PRESENT")}
-                  className={`px-3 py-1.5 text-xs font-bold border rounded-sm ${
+                  className={`min-h-[46px] py-2.5 px-3 text-sm font-bold border rounded-md transition-colors ${
                     r.draftStatus === "PRESENT"
-                      ? "bg-emerald-700 text-white border-emerald-700"
+                      ? "bg-emerald-700 text-white border-emerald-700 shadow-xs"
                       : "bg-slate-50 text-slate-700 border-slate-300"
                   }`}
                 >
@@ -302,9 +304,9 @@ export default function StudentAttendancePage({ userRole }) {
                 <button
                   type="button"
                   onClick={() => setRowStatus(r.student_id, "ABSENT")}
-                  className={`px-3 py-1.5 text-xs font-bold border rounded-sm ${
+                  className={`min-h-[46px] py-2.5 px-3 text-sm font-bold border rounded-md transition-colors ${
                     r.draftStatus === "ABSENT"
-                      ? "bg-red-700 text-white border-red-700"
+                      ? "bg-red-700 text-white border-red-700 shadow-xs"
                       : "bg-slate-50 text-slate-700 border-slate-300"
                   }`}
                 >
@@ -512,17 +514,22 @@ export default function StudentAttendancePage({ userRole }) {
 
       {/* Sticky Mobile PWA Save Bar */}
       {canMark && rows.length > 0 && (
-        <div className={`sm:hidden fixed ${isTeacher ? "bottom-0" : "bottom-12"} inset-x-0 z-20 bg-white border-t border-slate-300 px-3 py-2 flex items-center justify-between gap-2`}>
-          <div className="text-xs font-semibold text-slate-700">
-            P: {summary.PRESENT} · A: <span className="text-red-700">{summary.ABSENT}</span>
+        <div
+          className={`sm:hidden fixed ${
+            isTeacher ? "bottom-0" : "bottom-12"
+          } inset-x-0 z-20 bg-white border-t border-slate-300 px-3 py-2.5 flex items-center justify-between gap-3 shadow-lg`}
+        >
+          <div className="text-sm font-bold text-slate-800">
+            P: <span className="text-emerald-700">{summary.PRESENT}</span> · A:{" "}
+            <span className="text-red-700">{summary.ABSENT}</span>
           </div>
           <button
             type="button"
             disabled={saving}
             onClick={handleSave}
-            className="inline-flex items-center gap-1.5 px-4 py-2 bg-slate-900 text-white text-xs font-bold rounded-sm"
+            className="inline-flex items-center justify-center gap-1.5 px-5 py-3 bg-slate-900 text-white text-sm font-bold rounded-md min-h-[44px]"
           >
-            <Save className="w-3.5 h-3.5" />
+            <Save className="w-4 h-4" />
             {saving ? "Saving..." : `Save Attendance (${rows.length})`}
           </button>
         </div>

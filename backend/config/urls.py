@@ -46,6 +46,11 @@ if settings.FRONTEND_DIST_DIR.exists():
             {"path": "manifest.webmanifest", "document_root": str(settings.FRONTEND_DIST_DIR)},
         ),
         path(
+            "teacher-manifest.webmanifest",
+            serve,
+            {"path": "teacher-manifest.webmanifest", "document_root": str(settings.FRONTEND_DIST_DIR)},
+        ),
+        path(
             "sw.js",
             serve,
             {"path": "sw.js", "document_root": str(settings.FRONTEND_DIST_DIR)},

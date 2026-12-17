@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Lock, School } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Download, Lock } from "lucide-react";
 import { apiRequest, setStoredToken } from "../api/client";
 
 export default function LoginPage({ onLoginSuccess, portalMode = "DEFAULT", onSwitchPortal }) {
@@ -7,6 +7,27 @@ export default function LoginPage({ onLoginSuccess, portalMode = "DEFAULT", onSw
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [installPrompt, setInstallPrompt] = useState(null);
+
+  useEffect(() => {
+    const handler = (e) => {
+      e.preventDefault();
+      setInstallPrompt(e);
+    };
+    window.addEventListener("beforeinstallprompt", handler);
+    return () => window.removeEventListener("beforeinstallprompt", handler);
+  }, []);
+
+  const handleInstallApp = async () => {
+    if (!installPrompt) return;
+    installPrompt.prompt();
+    try {
+      await installPrompt.userChoice;
+    } catch {
+      // ignore
+    }
+    setInstallPrompt(null);
+  };
 
   const isTeacherLogin = portalMode === "TEACHER";
   const isOfficialLogin = portalMode === "OFFICIAL";
@@ -74,10 +95,11 @@ export default function LoginPage({ onLoginSuccess, portalMode = "DEFAULT", onSw
               type="text"
               required
               autoFocus
+              autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder={isTeacherLogin ? "Enter teacher username" : "Enter username"}
-              className="w-full px-3.5 py-2.5 rounded-sm border border-slate-300 text-sm focus:outline-none focus:border-slate-900"
+              className="w-full px-3.5 py-2.5 rounded-sm border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-slate-900"
             />
           </div>
 
@@ -88,25 +110,37 @@ export default function LoginPage({ onLoginSuccess, portalMode = "DEFAULT", onSw
             <input
               type="password"
               required
+              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Enter password"
-              className="w-full px-3.5 py-2.5 rounded-sm border border-slate-300 text-sm focus:outline-none focus:border-slate-900"
+              className="w-full px-3.5 py-2.5 rounded-sm border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-slate-900"
             />
           </div>
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-sm bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold"
+            className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-sm bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold"
           >
             <Lock className="w-4 h-4" />
             {loading ? "Signing in..." : "Sign In"}
           </button>
+
+          {isTeacherLogin && installPrompt && (
+            <button
+              type="button"
+              onClick={handleInstallApp}
+              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-sm border border-blue-700 text-blue-800 bg-blue-50 hover:bg-blue-100 text-sm font-semibold"
+            >
+              <Download className="w-4 h-4" />
+              Install Teacher App Shortcut
+            </button>
+          )}
         </form>
 
-        <div className="mt-5 pt-4 border-t border-slate-200 flex flex-wrap items-center justify-center gap-3 text-xs text-slate-600">
-          {!isTeacherLogin && (
+        {!isTeacherLogin && (
+          <div className="mt-5 pt-4 border-t border-slate-200 flex flex-wrap items-center justify-center gap-3 text-xs text-slate-600">
             <button
               type="button"
               onClick={() => onSwitchPortal && onSwitchPortal("TEACHER")}
@@ -114,26 +148,26 @@ export default function LoginPage({ onLoginSuccess, portalMode = "DEFAULT", onSw
             >
               Teacher Login (/teacher-login)
             </button>
-          )}
-          {!isOfficialLogin && (
-            <button
-              type="button"
-              onClick={() => onSwitchPortal && onSwitchPortal("OFFICIAL")}
-              className="font-semibold text-blue-700 hover:underline"
-            >
-              Official Login (/official-login)
-            </button>
-          )}
-          {(isTeacherLogin || isOfficialLogin) && (
-            <button
-              type="button"
-              onClick={() => onSwitchPortal && onSwitchPortal("DEFAULT")}
-              className="font-semibold text-slate-700 hover:underline"
-            >
-              Admin / Store Login
-            </button>
-          )}
-        </div>
+            {!isOfficialLogin && (
+              <button
+                type="button"
+                onClick={() => onSwitchPortal && onSwitchPortal("OFFICIAL")}
+                className="font-semibold text-blue-700 hover:underline"
+              >
+                Official Login (/official-login)
+              </button>
+            )}
+            {isOfficialLogin && (
+              <button
+                type="button"
+                onClick={() => onSwitchPortal && onSwitchPortal("DEFAULT")}
+                className="font-semibold text-slate-700 hover:underline"
+              >
+                Admin / Store Login
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
