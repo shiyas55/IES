@@ -192,6 +192,59 @@ async function startSocket({ forceFresh = false } = {}) {
 const app = express();
 app.use(express.json({ limit: "25mb" }));
 
+app.get("/", async (_req, res) => {
+  if (!state.connected && state.status === "DISCONNECTED") {
+    startSocket({ forceFresh: false }).catch(() => {});
+  }
+  res.type("html").send(`<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>IES WhatsApp QR Bridge</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body{font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px}
+    .card{background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;max-width:420px;width:100%;text-align:center;box-shadow:0 4px 20px rgba(15,23,42,.06)}
+    img{width:260px;height:260px;border:1px solid #cbd5e1;border-radius:12px;padding:8px;margin:16px auto;display:block;background:#fff}
+    .badge{display:inline-block;padding:4px 12px;border-radius:999px;font-size:12px;font-weight:700;background:#f1f5f9}
+    .ok{background:#ecfdf5;color:#047857}
+    .qr{background:#fffbeb;color:#b45309}
+    button{margin-top:12px;padding:8px 16px;border-radius:8px;border:0;background:#059669;color:#fff;font-weight:600;cursor:pointer}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2 style="margin:0 0 6px">IES WhatsApp QR Bridge</h2>
+    <div id="status" class="badge">Connecting...</div>
+    <div id="qrBox" style="margin-top:12px;font-size:13px;color:#475569">Starting WhatsApp session...</div>
+    <button onclick="fetch('/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(poll)">Generate / Refresh QR</button>
+  </div>
+  <script>
+    async function poll(){
+      try{
+        const s = await fetch('/status').then(r=>r.json());
+        const st = document.getElementById('status');
+        const box = document.getElementById('qrBox');
+        st.textContent = s.connected ? ('CONNECTED (+' + s.phone + ')') : s.status;
+        st.className = 'badge ' + (s.connected ? 'ok' : s.status === 'QR_READY' ? 'qr' : '');
+        if(s.connected){
+          box.innerHTML = '<p style="color:#047857;font-weight:600">WhatsApp is paired and ready! You can return to the Attendance Portal.</p>';
+        } else if(s.qrDataUrl){
+          box.innerHTML = '<img src="' + s.qrDataUrl + '" alt="WhatsApp QR"/><p>Open WhatsApp &rarr; Linked Devices &rarr; Link a Device &amp; scan.</p>';
+        } else if(s.lastError){
+          box.textContent = s.lastError;
+        } else {
+          box.textContent = 'Waiting for QR code...';
+        }
+      }catch(e){}
+    }
+    poll();
+    setInterval(poll, 2500);
+  </script>
+</body>
+</html>`);
+});
+
 app.get("/health", (_req, res) => {
   res.json({
     ok: true,
