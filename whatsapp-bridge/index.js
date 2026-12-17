@@ -182,10 +182,11 @@ async function startSocket({ forceFresh = false } = {}) {
           return;
         }
 
+        const isRestartRequired = statusCode === DisconnectReason.restartRequired || statusCode === 515;
         touchState({
-          status: "DISCONNECTED",
+          status: isRestartRequired ? "CONNECTING" : "DISCONNECTED",
           connected: false,
-          lastError: errMsg,
+          lastError: isRestartRequired ? "" : errMsg,
         });
 
         if (!manualDisconnect) {
