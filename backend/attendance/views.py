@@ -335,6 +335,7 @@ def login_view(request):
             "user": {
                 "id": user.id,
                 "username": user.username,
+                "first_name": user.first_name,
                 "email": user.email,
                 "role": role,
                 "is_superuser": bool(user.is_superuser),
@@ -361,6 +362,7 @@ def me_view(request):
         {
             "id": request.user.id,
             "username": request.user.username,
+            "first_name": request.user.first_name,
             "email": request.user.email,
             "role": get_user_role(request.user),
             "is_superuser": bool(request.user.is_superuser),
@@ -1384,10 +1386,12 @@ def users_view(request):
     if role not in allowed_roles:
         role = UserProfile.ROLE_REPORT_VIEWER
 
+    first_name = (request.data.get("first_name") or request.data.get("teacher_name") or "").strip()
     user = User.objects.create_user(
         username=username,
         email=email,
         password=password,
+        first_name=first_name,
         is_staff=(role == UserProfile.ROLE_ADMIN),
     )
     UserProfile.objects.create(user=user, role=role)
@@ -1432,6 +1436,8 @@ def user_detail_view(request, pk: int):
         return Response({"deleted": True, "username": uname})
 
     profile, _ = UserProfile.objects.get_or_create(user=target)
+    if "first_name" in request.data or "teacher_name" in request.data:
+        target.first_name = (request.data.get("first_name") or request.data.get("teacher_name") or "").strip()
     if "is_active" in request.data:
         target.is_active = bool(request.data.get("is_active"))
     if "role" in request.data:
@@ -1470,6 +1476,153 @@ def user_detail_view(request, pk: int):
         f"Updated user '{target.username}' (role={profile.role}, active={target.is_active}).",
     )
     return Response(UserAccountSerializer(target).data)
+
+
+def _suggest_division_username(div) -> str:
+    import re as _re
+
+    cls_name = (div.school_class.name or "").strip().lower()
+    div_name = (div.name or "").strip().lower()
+    roman_map = {"i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10"}
+    div_clean = _re.sub(r"[^a-z0-9]+", "", div_name)
+    for rom, num in sorted(roman_map.items(), key=lambda kv: -len(kv[0])):
+        if div_clean.startswith(rom) and len(div_clean) > len(rom):
+            return f"{num}{div_clean[len(rom):]}"
+    cls_clean = _re.sub(r"^class\s*", "", cls_name)
+    cls_clean = _re.sub(r"[^a-z0-9]+", "", cls_clean)
+    if div_clean.startswith(cls_clean):
+        return div_clean
+    return f"{cls_clean}{div_clean}" or "teacher"
+
+
+@api_view(["POST"])
+@permission_classes([IsAdminRole])
+def class_teachers_setup_view(request):
+    """Assign/create Class Teacher logins per class division, or generate sample class logins."""
+    from students.models import Division
+
+    action = (request.data.get("action") or "upsert_one").lower()
+
+    if action == "generate_samples":
+        default_pwd = str(request.data.get("default_password") or "1234").strip()
+        if len(default_pwd) < 4:
+            return Response({"detail": "Default passcode must be at least 4 characters."}, status=400)
+
+        created = []
+        skipped = []
+        for div in Division.objects.filter(is_active=True).select_related("school_class", "class_teacher").order_by("school_class__display_order", "name"):
+            if div.class_teacher is not None:
+                skipped.append(f"{div.school_class.name} {div.name}")
+                continue
+            base_uname = _suggest_division_username(div)
+            uname = base_uname
+            suffix = 2
+            while User.objects.filter(username=uname).exists():
+                existing = User.objects.filter(username=uname).first()
+                existing_role = get_user_role(existing) if existing else ""
+                if existing and existing_role == UserProfile.ROLE_TEACHER and not Division.objects.filter(class_teacher=existing).exists():
+                    break
+                uname = f"{base_uname}_{suffix}"
+                suffix += 1
+
+            user = User.objects.filter(username=uname).first()
+            if user is None:
+                user = User.objects.create_user(
+                    username=uname,
+                    password=default_pwd,
+                    first_name=f"{div.school_class.name} {div.name} Teacher",
+                    is_staff=False,
+                )
+                UserProfile.objects.create(user=user, role=UserProfile.ROLE_TEACHER)
+            else:
+                prof, _ = UserProfile.objects.get_or_create(user=user)
+                prof.role = UserProfile.ROLE_TEACHER
+                prof.save(update_fields=["role"])
+                user.set_password(default_pwd)
+                if not user.first_name:
+                    user.first_name = f"{div.school_class.name} {div.name} Teacher"
+                user.save()
+
+            div.class_teacher = user
+            div.save(update_fields=["class_teacher"])
+            sync_user_account_to_supabase(user, UserProfile.ROLE_TEACHER)
+            created.append({
+                "division_id": str(div.id),
+                "class_label": f"{div.school_class.name} - {div.name}",
+                "username": user.username,
+                "teacher_name": user.first_name,
+            })
+
+        _record_audit(
+            request,
+            "GENERATE_CLASS_TEACHERS",
+            "Division",
+            "bulk",
+            f"Generated {len(created)} class teacher sample login(s).",
+        )
+        return Response({"created_count": len(created), "created": created, "skipped": skipped})
+
+    # Upsert a single class division's teacher login
+    div_id = request.data.get("division_id")
+    username = (request.data.get("username") or "").strip()
+    password = str(request.data.get("password") or "")
+    teacher_name = (request.data.get("teacher_name") or request.data.get("first_name") or "").strip()
+    if not div_id:
+        return Response({"detail": "division_id is required."}, status=400)
+    div = Division.objects.select_related("school_class", "class_teacher").filter(pk=div_id).first()
+    if not div:
+        return Response({"detail": "Class division not found."}, status=404)
+
+    current_user = div.class_teacher
+    target_uname = username or (current_user.username if current_user else _suggest_division_username(div))
+    existing_by_name = User.objects.filter(username=target_uname).first()
+    if existing_by_name and (not current_user or existing_by_name.pk != current_user.pk):
+        if existing_by_name.is_superuser or get_user_role(existing_by_name) != UserProfile.ROLE_TEACHER:
+            return Response({"detail": f"Username '{target_uname}' is already used by another portal role."}, status=400)
+        user = existing_by_name
+    elif current_user:
+        user = current_user
+        user.username = target_uname
+    else:
+        if len(password) < 4:
+            return Response({"detail": "Passcode / password (min 4 chars) is required for a new teacher login."}, status=400)
+        user = User.objects.create_user(
+            username=target_uname,
+            password=password,
+            first_name=teacher_name or f"{div.school_class.name} {div.name} Teacher",
+            is_staff=False,
+        )
+        UserProfile.objects.create(user=user, role=UserProfile.ROLE_TEACHER)
+
+    if password:
+        if len(password) < 4:
+            return Response({"detail": "Passcode / password must be at least 4 characters."}, status=400)
+        user.set_password(password)
+    if teacher_name:
+        user.first_name = teacher_name
+    user.is_active = True
+    user.is_staff = False
+    user.save()
+    prof, _ = UserProfile.objects.get_or_create(user=user)
+    prof.role = UserProfile.ROLE_TEACHER
+    prof.save(update_fields=["role"])
+
+    div.class_teacher = user
+    div.save(update_fields=["class_teacher"])
+    sync_user_account_to_supabase(user, UserProfile.ROLE_TEACHER)
+    _record_audit(
+        request,
+        "ASSIGN_CLASS_TEACHER",
+        "Division",
+        str(div.id),
+        f"Assigned {user.first_name or user.username} ({user.username}) to {div.school_class.name} - {div.name}.",
+    )
+    return Response({
+        "ok": True,
+        "division_id": str(div.id),
+        "username": user.username,
+        "teacher_name": user.first_name,
+    })
 
 
 # ---------------------------------------------------------------------------

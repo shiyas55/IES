@@ -540,10 +540,20 @@ class GJSchoolStudentSyncTests(TestCase):
 
         patch_resp = self.client.patch(
             f"/api/users/{self.teacher.id}/",
-            {"assigned_division_ids": [new_div_id]},
+            {"assigned_division_ids": [new_div_id], "first_name": "Shifa Parveen"},
             format="json",
         )
         self.assertEqual(patch_resp.status_code, 200)
         self.assertEqual([d["id"] for d in patch_resp.json()["assigned_divisions"]], [new_div_id])
+        self.assertEqual(patch_resp.json()["first_name"], "Shifa Parveen")
+
+        # Class teacher bulk/row setup generates unassigned logins cleanly
+        bulk_resp = self.client.post(
+            "/api/users/class-teachers/",
+            {"action": "generate_samples", "default_password": "TestPin2026"},
+            format="json",
+        )
+        self.assertEqual(bulk_resp.status_code, 200)
+        self.assertGreaterEqual(bulk_resp.json()["created_count"], 1)
 
 

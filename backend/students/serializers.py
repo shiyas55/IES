@@ -29,6 +29,7 @@ class DivisionSerializer(serializers.ModelSerializer):
     class_teacher_username = serializers.CharField(
         source="class_teacher.username", read_only=True, default=""
     )
+    class_teacher_name = serializers.SerializerMethodField()
 
     class Meta:
         model = Division
@@ -39,8 +40,14 @@ class DivisionSerializer(serializers.ModelSerializer):
             "name",
             "class_teacher",
             "class_teacher_username",
+            "class_teacher_name",
             "is_active",
         ]
+
+    def get_class_teacher_name(self, obj) -> str:
+        if not obj.class_teacher:
+            return ""
+        return (obj.class_teacher.first_name or obj.class_teacher.username or "").strip()
 
 
 class SchoolClassSerializer(serializers.ModelSerializer):

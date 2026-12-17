@@ -354,7 +354,7 @@ export default function Layout({
               )}
               <h2 className="text-sm sm:text-base font-bold text-slate-900 truncate leading-tight">
                 {isTeacherOnly
-                  ? "Class Attendance"
+                  ? user?.first_name || user?.username || "Class Attendance"
                   : activeNav?.label || "Dashboard"}
               </h2>
             </div>

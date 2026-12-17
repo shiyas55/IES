@@ -17,6 +17,7 @@ export default function SettingsPage({ userRole }) {
   const [leaveForm, setLeaveForm] = useState({ employee: "", leave_date: "", leave_type: "CL", reason: "" });
   const [userForm, setUserForm] = useState({
     username: "",
+    first_name: "",
     email: "",
     password: "",
     role: "OFFICIAL",
@@ -24,6 +25,9 @@ export default function SettingsPage({ userRole }) {
   });
   const [showQuickClass, setShowQuickClass] = useState(false);
   const [quickClassForm, setQuickClassForm] = useState({ class_name: "", division_name: "A" });
+  const [classDrafts, setClassDrafts] = useState({});
+  const [samplePwd, setSamplePwd] = useState("1234");
+  const [classBulkBusy, setClassBulkBusy] = useState(false);
   const [ruleForm, setRuleForm] = useState({
     name: "",
     department: "",
@@ -116,6 +120,7 @@ export default function SettingsPage({ userRole }) {
     try {
       const payload = {
         username: userForm.username,
+        first_name: userForm.first_name,
         email: userForm.email,
         password: userForm.password,
         role: userForm.role,
@@ -124,7 +129,7 @@ export default function SettingsPage({ userRole }) {
         payload.assigned_division_ids = [userForm.assigned_division_id];
       }
       const created = await apiRequest("/users/", { method: "POST", body: JSON.stringify(payload) });
-      setUserForm({ username: "", email: "", password: "", role: "OFFICIAL", assigned_division_id: "" });
+      setUserForm({ username: "", first_name: "", email: "", password: "", role: "OFFICIAL", assigned_division_id: "" });
       setBanner(
         created.cloud_synced
           ? `Created user '${created.username}' (${created.role}) and synced to Supabase.`
@@ -192,6 +197,73 @@ export default function SettingsPage({ userRole }) {
       setBanner(`Added class ${res?.class?.name || ""} ${res?.division?.name || ""}.`);
     } catch (err) {
       alert(err.message);
+    }
+  };
+
+  const suggestDivisionUsername = (clsName, divName) => {
+    const romans = { x: "10", ix: "9", viii: "8", vii: "7", vi: "6", v: "5", iv: "4", iii: "3", ii: "2", i: "1" };
+    const divClean = (divName || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+    for (const [rom, num] of Object.entries(romans)) {
+      if (divClean.startsWith(rom) && divClean.length > rom.length) {
+        return `${num}${divClean.slice(rom.length)}`;
+      }
+    }
+    const clsClean = (clsName || "").toLowerCase().replace(/^class\s*/i, "").replace(/[^a-z0-9]+/g, "");
+    if (divClean.startsWith(clsClean)) return divClean;
+    return `${clsClean}${divClean}` || "teacher";
+  };
+
+  const saveClassTeacherRow = async (cls, div) => {
+    const draft = classDrafts[div.id] || {};
+    const teacherName = draft.teacher_name !== undefined ? draft.teacher_name : div.class_teacher_name || "";
+    const username =
+      draft.username !== undefined
+        ? draft.username
+        : div.class_teacher_username || suggestDivisionUsername(cls.name, div.name);
+    const password = draft.password || "";
+    try {
+      const res = await apiRequest("/users/class-teachers/", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "upsert_one",
+          division_id: div.id,
+          teacher_name: teacherName,
+          username,
+          password,
+        }),
+      });
+      setBanner(
+        `Saved ${cls.name} ${div.name}: ${res.teacher_name || res.username} (login: ${res.username}).`
+      );
+      setClassDrafts((prev) => {
+        const next = { ...prev };
+        delete next[div.id];
+        return next;
+      });
+      loadAll();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const generateAllSampleClassLogins = async () => {
+    setClassBulkBusy(true);
+    try {
+      const res = await apiRequest("/users/class-teachers/", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "generate_samples",
+          default_password: samplePwd || "1234",
+        }),
+      });
+      setBanner(
+        `Created ${res.created_count} sample class teacher login(s) (passcode: ${samplePwd || "1234"}). Now pick who each class teacher is below or customize passwords.`
+      );
+      loadAll();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setClassBulkBusy(false);
     }
   };
 
@@ -912,6 +984,38 @@ export default function SettingsPage({ userRole }) {
               </select>
               {userForm.role === "TEACHER" && (
                 <div className="col-span-2 space-y-1.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    <select
+                      value=""
+                      onChange={(e) => {
+                        const empName = e.target.value;
+                        if (!empName) return;
+                        const slug = empName.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 14);
+                        setUserForm((prev) => ({
+                          ...prev,
+                          first_name: empName,
+                          username: prev.username || slug,
+                        }));
+                      }}
+                      className="px-2.5 py-1.5 rounded border border-slate-300 bg-white"
+                    >
+                      <option value="">Pick Who is Class Teacher (Staff)...</option>
+                      {employees
+                        .filter((emp) => emp.is_active !== false)
+                        .map((emp) => (
+                          <option key={emp.id} value={emp.full_name}>
+                            {emp.full_name} ({emp.employee_code})
+                          </option>
+                        ))}
+                    </select>
+                    <input
+                      type="text"
+                      placeholder="Class Teacher Name (e.g. Shifa Parveen)"
+                      value={userForm.first_name}
+                      onChange={(e) => setUserForm({ ...userForm, first_name: e.target.value })}
+                      className="px-2.5 py-1.5 rounded border border-slate-300"
+                    />
+                  </div>
                   <div className="flex gap-1.5 items-center">
                     <select
                       required
@@ -1004,6 +1108,9 @@ export default function SettingsPage({ userRole }) {
                 <div key={u.id} className="py-2 flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <span className="font-semibold text-slate-800">{u.username}</span>{" "}
+                    {u.first_name && (
+                      <span className="text-[11px] text-slate-600 font-medium">({u.first_name}) </span>
+                    )}
                     <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
                       {u.is_superuser ? "SUPER ADMIN" : u.role === "REPORT_VIEWER" ? "Reports Only" : u.role}
                     </span>
@@ -1074,6 +1181,156 @@ export default function SettingsPage({ userRole }) {
                 </div>
               ))}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Class-Wise Teacher Assignments & Sample Logins (Admin Only) */}
+      {userRole === "ADMIN" && studentClasses.some((c) => (c.divisions || []).length > 0) && (
+        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-sm font-bold text-slate-900">
+                Class-Wise Teacher Logins (Assign Who Is Class Teacher, Username &amp; Password)
+              </h4>
+              <p className="text-xs text-slate-500">
+                Teachers sign in at <code className="bg-slate-100 px-1">/teacher-login</code> on mobile and see only their assigned class.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <input
+                type="text"
+                value={samplePwd}
+                onChange={(e) => setSamplePwd(e.target.value)}
+                placeholder="Default PIN (min 4)"
+                className="w-28 px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono"
+                title="Default passcode for newly generated sample class logins"
+              />
+              <button
+                type="button"
+                disabled={classBulkBusy}
+                onClick={generateAllSampleClassLogins}
+                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold"
+              >
+                {classBulkBusy ? "Generating..." : "Auto-Create Unassigned Class Logins"}
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-xs border-collapse">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <tr>
+                  <th className="text-left px-3 py-2 font-semibold">Class &amp; Division</th>
+                  <th className="text-left px-2.5 py-2 font-semibold">Who Is Class Teacher</th>
+                  <th className="text-left px-2.5 py-2 font-semibold">Login Username</th>
+                  <th className="text-left px-2.5 py-2 font-semibold">Passcode / Password</th>
+                  <th className="text-right px-3 py-2 font-semibold">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {studentClasses.flatMap((c) =>
+                  (c.divisions || []).map((d) => {
+                    const draft = classDrafts[d.id] || {};
+                    const tName = draft.teacher_name !== undefined ? draft.teacher_name : d.class_teacher_name || "";
+                    const uName =
+                      draft.username !== undefined
+                        ? draft.username
+                        : d.class_teacher_username || suggestDivisionUsername(c.name, d.name);
+                    const pwd = draft.password || "";
+                    const isAssigned = Boolean(d.class_teacher_username);
+                    return (
+                      <tr key={d.id} className="hover:bg-slate-50">
+                        <td className="px-3 py-2 font-semibold text-slate-900 whitespace-nowrap">
+                          {c.name} · {d.name}
+                          {isAssigned ? (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px]">
+                              Active
+                            </span>
+                          ) : (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 text-[10px]">
+                              Not Set
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-2.5 py-1.5">
+                          <div className="flex gap-1 min-w-[200px]">
+                            <select
+                              value={employees.some((e) => e.full_name === tName) ? tName : ""}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setClassDrafts((prev) => ({
+                                  ...prev,
+                                  [d.id]: { ...prev[d.id], teacher_name: val },
+                                }));
+                              }}
+                              className="w-36 px-2 py-1 rounded border border-slate-200 bg-white"
+                            >
+                              <option value="">Pick Staff...</option>
+                              {employees
+                                .filter((emp) => emp.is_active !== false)
+                                .map((emp) => (
+                                  <option key={emp.id} value={emp.full_name}>
+                                    {emp.full_name}
+                                  </option>
+                                ))}
+                            </select>
+                            <input
+                              type="text"
+                              value={tName}
+                              placeholder="Teacher name"
+                              onChange={(e) =>
+                                setClassDrafts((prev) => ({
+                                  ...prev,
+                                  [d.id]: { ...prev[d.id], teacher_name: e.target.value },
+                                }))
+                              }
+                              className="flex-1 min-w-[110px] px-2 py-1 rounded border border-slate-200"
+                            />
+                          </div>
+                        </td>
+                        <td className="px-2.5 py-1.5">
+                          <input
+                            type="text"
+                            value={uName}
+                            onChange={(e) =>
+                              setClassDrafts((prev) => ({
+                                ...prev,
+                                [d.id]: { ...prev[d.id], username: e.target.value },
+                              }))
+                            }
+                            className="w-28 px-2 py-1 rounded border border-slate-200 font-mono"
+                          />
+                        </td>
+                        <td className="px-2.5 py-1.5">
+                          <input
+                            type="text"
+                            value={pwd}
+                            placeholder={isAssigned ? "New PIN (optional)" : "Passcode (min 4)"}
+                            onChange={(e) =>
+                              setClassDrafts((prev) => ({
+                                ...prev,
+                                [d.id]: { ...prev[d.id], password: e.target.value },
+                              }))
+                            }
+                            className="w-32 px-2 py-1 rounded border border-slate-200 font-mono"
+                          />
+                        </td>
+                        <td className="px-3 py-1.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => saveClassTeacherRow(c, d)}
+                            className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold"
+                          >
+                            {isAssigned ? "Update" : "Set Login"}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

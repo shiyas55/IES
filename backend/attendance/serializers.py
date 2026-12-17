@@ -405,6 +405,7 @@ class UserAccountSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "username",
+            "first_name",
             "email",
             "is_active",
             "is_superuser",
