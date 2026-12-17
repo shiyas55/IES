@@ -65,9 +65,11 @@ export default function StudentAttendancePage({ userRole }) {
             ...r,
             draftStatus:
               r.status === "UNMARKED"
-                ? "PRESENT"
+                ? isTeacher
+                  ? ""
+                  : "PRESENT"
                 : isTeacher && !["PRESENT", "ABSENT"].includes(r.status)
-                ? "PRESENT"
+                ? ""
                 : r.status,
             draftRemarks: isTeacher ? "" : r.remarks || "",
           }))
@@ -115,13 +117,19 @@ export default function StudentAttendancePage({ userRole }) {
     for (const r of rows) {
       if (counts[r.draftStatus] !== undefined) counts[r.draftStatus] += 1;
     }
+    const marked = counts.PRESENT + counts.ABSENT + counts.LEAVE + counts.LATE;
+    const unmarked = Math.max(0, rows.length - marked);
     const pct = (n) => (rows.length > 0 ? `${((n / rows.length) * 100).toFixed(1)}%` : "0.0%");
-    return { ...counts, pct };
+    return { ...counts, marked, unmarked, pct };
   }, [rows]);
 
   const setRowStatus = (studentId, status) => {
     setRows((prev) =>
-      prev.map((row) => (row.student_id === studentId ? { ...row, draftStatus: status } : row))
+      prev.map((row) =>
+        row.student_id === studentId
+          ? { ...row, draftStatus: isTeacher && row.draftStatus === status ? "" : status }
+          : row
+      )
     );
   };
 
@@ -136,17 +144,25 @@ export default function StudentAttendancePage({ userRole }) {
   };
 
   const handleSave = async () => {
+    const validStatuses = isTeacher ? ["PRESENT", "ABSENT"] : ["PRESENT", "ABSENT", "LEAVE", "LATE"];
+    const entriesToSave = rows
+      .filter((r) => validStatuses.includes(r.draftStatus))
+      .map((r) => ({
+        student_id: r.student_id,
+        status: r.draftStatus,
+        remarks: isTeacher ? "" : r.draftRemarks,
+      }));
+    if (entriesToSave.length === 0) {
+      alert("Select Present or Absent for at least one student first.");
+      return;
+    }
     setSaving(true);
     setMsg("");
     try {
       const res = await studentsApi.markAttendance({
         date: activeDate,
         queue_absent_whatsapp: isTeacher ? true : queueWa,
-        entries: rows.map((r) => ({
-          student_id: r.student_id,
-          status: isTeacher && !["PRESENT", "ABSENT"].includes(r.draftStatus) ? "PRESENT" : r.draftStatus,
-          remarks: isTeacher ? "" : r.draftRemarks,
-        })),
+        entries: entriesToSave,
       });
       setMsg(
         isTeacher
@@ -399,12 +415,16 @@ export default function StudentAttendancePage({ userRole }) {
               )}
               <button
                 type="button"
-                disabled={saving || rows.length === 0}
+                disabled={saving || summary.marked === 0}
                 onClick={handleSave}
                 className="hidden sm:inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold shadow-xs"
               >
                 <Save className="w-3.5 h-3.5" />
-                {saving ? "Saving..." : `Save Attendance (${rows.length})`}
+                {saving
+                  ? "Saving..."
+                  : isTeacher
+                  ? `Save Attendance (${summary.marked}/${rows.length})`
+                  : `Save Attendance (${summary.marked})`}
               </button>
             </div>
           )}
@@ -737,12 +757,16 @@ export default function StudentAttendancePage({ userRole }) {
           </div>
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || summary.marked === 0}
             onClick={handleSave}
-            className="inline-flex items-center justify-center gap-1.5 px-5 py-3 bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold rounded-xl min-h-[44px] shadow-xs"
+            className="inline-flex items-center justify-center gap-1.5 px-5 py-3 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-bold rounded-xl min-h-[44px] shadow-xs"
           >
             <Save className="w-4 h-4" />
-            {saving ? "Saving..." : `Save Attendance (${rows.length})`}
+            {saving
+              ? "Saving..."
+              : isTeacher
+              ? `Save (${summary.marked}/${rows.length})`
+              : `Save Attendance (${summary.marked})`}
           </button>
         </div>
       )}
