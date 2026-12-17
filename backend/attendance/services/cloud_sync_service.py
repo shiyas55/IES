@@ -1090,22 +1090,71 @@ def sync_lightweight_students_to_supabase() -> dict:
                 )
                 div_map[str(dv.id)] = remote_dv
 
-            synced_students = 0
+            existing_students = {
+                s.admission_number: s
+                for s in Student.objects.using(alias).all()
+            }
+            to_create: list[Student] = []
+            to_update: list[Student] = []
             for stu in Student.objects.all():
-                Student.objects.using(alias).update_or_create(
-                    admission_number=stu.admission_number,
-                    defaults={
-                        "full_name": stu.full_name,
-                        "current_class": cls_map.get(str(stu.current_class_id)) if stu.current_class_id else None,
-                        "division": div_map.get(str(stu.division_id)) if stu.division_id else None,
-                        "roll_number": stu.roll_number,
-                        "academic_year": year_map.get(str(stu.academic_year_id)) if stu.academic_year_id else None,
-                        "status": stu.status,
-                        "whatsapp_number": stu.whatsapp_number,
-                        "whatsapp_consent": stu.whatsapp_consent,
-                    },
+                rc = cls_map.get(str(stu.current_class_id)) if stu.current_class_id else None
+                rd = div_map.get(str(stu.division_id)) if stu.division_id else None
+                ry = year_map.get(str(stu.academic_year_id)) if stu.academic_year_id else None
+                rem = existing_students.get(stu.admission_number)
+                if rem is None:
+                    to_create.append(
+                        Student(
+                            admission_number=stu.admission_number,
+                            full_name=stu.full_name,
+                            current_class=rc,
+                            division=rd,
+                            roll_number=stu.roll_number,
+                            academic_year=ry,
+                            status=stu.status,
+                            whatsapp_number=stu.whatsapp_number,
+                            whatsapp_consent=stu.whatsapp_consent,
+                        )
+                    )
+                else:
+                    changed = (
+                        rem.full_name != stu.full_name
+                        or rem.current_class_id != (rc.id if rc else None)
+                        or rem.division_id != (rd.id if rd else None)
+                        or rem.roll_number != stu.roll_number
+                        or rem.academic_year_id != (ry.id if ry else None)
+                        or rem.status != stu.status
+                        or rem.whatsapp_number != stu.whatsapp_number
+                        or bool(rem.whatsapp_consent) != bool(stu.whatsapp_consent)
+                    )
+                    if changed:
+                        rem.full_name = stu.full_name
+                        rem.current_class = rc
+                        rem.division = rd
+                        rem.roll_number = stu.roll_number
+                        rem.academic_year = ry
+                        rem.status = stu.status
+                        rem.whatsapp_number = stu.whatsapp_number
+                        rem.whatsapp_consent = stu.whatsapp_consent
+                        to_update.append(rem)
+
+            if to_create:
+                Student.objects.using(alias).bulk_create(to_create, batch_size=250)
+            if to_update:
+                Student.objects.using(alias).bulk_update(
+                    to_update,
+                    [
+                        "full_name",
+                        "current_class",
+                        "division",
+                        "roll_number",
+                        "academic_year",
+                        "status",
+                        "whatsapp_number",
+                        "whatsapp_consent",
+                    ],
+                    batch_size=250,
                 )
-                synced_students += 1
+            synced_students = len(to_create) + len(to_update)
         return {
             "ok": True,
             "synced_students": synced_students,
