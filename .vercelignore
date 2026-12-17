@@ -9,6 +9,7 @@ frontend/dist/
 __pycache__/
 *.pyc
 backups/
+student_photos/
 *.pid
 *.mdb
 *.ldb

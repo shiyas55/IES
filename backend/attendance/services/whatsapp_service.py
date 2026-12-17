@@ -733,3 +733,45 @@ def send_late_teacher_alerts(
             )
         )
     return logs
+
+
+def flush_queued_whatsapp_messages(limit: int = 25) -> dict[str, int]:
+    """Process QUEUED WhatsAppDeliveryLog entries via the local QR Bridge when connected."""
+    if os.getenv("VERCEL"):
+        return {"processed": 0, "sent": 0, "failed": 0}
+    cfg = WhatsAppConfig.get_solo()
+    bridge = get_whatsapp_bridge_status(cfg)
+    if not bridge.get("connected"):
+        return {"processed": 0, "sent": 0, "failed": 0}
+
+    queued = list(
+        WhatsAppDeliveryLog.objects.filter(status=WhatsAppDeliveryLog.STATUS_QUEUED)
+        .order_by("sent_at")[:limit]
+    )
+    sent_count = 0
+    failed_count = 0
+    for item in queued:
+        clean_phone = normalize_whatsapp_phone(item.recipient_phone)
+        body_text = (item.full_message or item.payload_preview or "").strip()
+        if not clean_phone or not body_text:
+            item.status = WhatsAppDeliveryLog.STATUS_FAILED
+            item.error_message = "Missing phone or message body."
+            item.save(update_fields=["status", "error_message"])
+            failed_count += 1
+            continue
+        ok, msg_id, err = _send_via_qr_bridge(cfg, clean_phone, body_text)
+        if ok:
+            item.status = WhatsAppDeliveryLog.STATUS_SENT
+            item.provider_message_id = msg_id
+            item.sent_at = timezone.now()
+            item.error_message = ""
+            item.save(update_fields=["status", "provider_message_id", "sent_at", "error_message"])
+            sent_count += 1
+        else:
+            item.retry_count += 1
+            item.error_message = err[:400]
+            if item.retry_count >= 5:
+                item.status = WhatsAppDeliveryLog.STATUS_FAILED
+            item.save(update_fields=["retry_count", "error_message", "status"])
+            failed_count += 1
+    return {"processed": len(queued), "sent": sent_count, "failed": failed_count}

@@ -3,6 +3,7 @@
 @layer base {
   html,
   body {
+    font-size: 14px;
     font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     touch-action: pan-x pan-y;
     -webkit-text-size-adjust: 100%;

@@ -1,0 +1,1054 @@
+"""API views for IES Central Student Database, CSV Import, and Student Attendance."""
+
+from __future__ import annotations
+
+import csv
+import io
+import mimetypes
+import os
+import re
+from datetime import date, datetime
+from pathlib import Path
+
+from django.db import transaction
+from django.db.models import Q
+from django.http import FileResponse, HttpResponse
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.authtoken.models import Token
+from rest_framework.decorators import api_view, parser_classes, permission_classes
+from rest_framework.parsers import MultiPartParser
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+
+from attendance.models import AuditLog, UserProfile, WhatsAppDeliveryLog
+from attendance.permissions import get_user_role, is_super_admin
+from attendance.services.whatsapp_service import normalize_whatsapp_phone
+from students.models import (
+    AcademicYear,
+    Division,
+    SchoolClass,
+    Student,
+    StudentAdditionalDetail,
+    StudentAttendance,
+    StudentEnrollment,
+    StudentGuardian,
+    StudentImportLog,
+    StudentPhotoConfig,
+    StudentTransport,
+)
+from students.permissions import (
+    CanAccessStudentsBilling,
+    CanMarkStudentAttendance,
+    IsStudentAdmin,
+)
+from students.serializers import (
+    AcademicYearSerializer,
+    DivisionSerializer,
+    SchoolClassSerializer,
+    StudentAdditionalDetailSerializer,
+    StudentAttendanceSerializer,
+    StudentBillingSerializer,
+    StudentEnrollmentSerializer,
+    StudentGuardianSerializer,
+    StudentImportLogSerializer,
+    StudentMinimalTeacherSerializer,
+    StudentTransportSerializer,
+)
+from students.services.csv_import_service import (
+    commit_students_csv_import,
+    export_students_csv_bytes,
+    validate_and_prepare_students_csv,
+)
+
+
+def _audit(request, action: str, target_model: str, target_id: str, summary: str) -> None:
+    user = request.user if getattr(request, "user", None) and request.user.is_authenticated else None
+    AuditLog.objects.create(
+        actor=user,
+        actor_username=user.username if user else "system",
+        action=action,
+        target_model=target_model,
+        target_id=str(target_id),
+        summary=summary,
+    )
+
+
+def _teacher_assigned_division_ids(user) -> list:
+    return list(Division.objects.filter(class_teacher=user).values_list("id", flat=True))
+
+
+@api_view(["GET", "POST"])
+@permission_classes([CanAccessStudentsBilling])
+def academic_years_view(request):
+    if request.method == "GET":
+        qs = AcademicYear.objects.all()
+        if not qs.exists():
+            AcademicYear.get_current()
+            qs = AcademicYear.objects.all()
+        return Response(AcademicYearSerializer(qs, many=True).data)
+
+    if get_user_role(request.user) != UserProfile.ROLE_ADMIN:
+        return Response({"detail": "Only administrators can manage academic years."}, status=403)
+    ser = AcademicYearSerializer(data=request.data)
+    ser.is_valid(raise_exception=True)
+    with transaction.atomic():
+        if ser.validated_data.get("is_current"):
+            AcademicYear.objects.update(is_current=False)
+        obj = ser.save()
+    return Response(AcademicYearSerializer(obj).data, status=status.HTTP_201_CREATED)
+
+
+@api_view(["GET"])
+@permission_classes([CanAccessStudentsBilling])
+def classes_and_divisions_view(request):
+    qs = SchoolClass.objects.prefetch_related("divisions").filter(is_active=True)
+    if get_user_role(request.user) == UserProfile.ROLE_TEACHER:
+        div_ids = _teacher_assigned_division_ids(request.user)
+        if not div_ids:
+            return Response([])
+        qs = qs.filter(divisions__id__in=div_ids).distinct()
+        data = []
+        for cls in qs:
+            divs = [d for d in cls.divisions.all() if d.id in div_ids]
+            c_ser = SchoolClassSerializer(cls).data
+            c_ser["divisions"] = DivisionSerializer(divs, many=True).data
+            data.append(c_ser)
+        return Response(data)
+    return Response(SchoolClassSerializer(qs, many=True).data)
+
+
+@api_view(["POST"])
+@permission_classes([IsStudentAdmin])
+def create_class_or_division_view(request):
+    kind = (request.data.get("kind") or "CLASS").upper()
+    if kind == "DIVISION":
+        ser = DivisionSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        obj = ser.save()
+        return Response(DivisionSerializer(obj).data, status=201)
+    ser = SchoolClassSerializer(data=request.data)
+    ser.is_valid(raise_exception=True)
+    obj = ser.save()
+    return Response(SchoolClassSerializer(obj).data, status=201)
+
+
+@api_view(["GET"])
+@permission_classes([CanAccessStudentsBilling])
+def students_list_view(request):
+    qs = Student.objects.select_related(
+        "current_class", "division", "academic_year", "guardian"
+    ).all()
+
+    role = get_user_role(request.user)
+    if role == UserProfile.ROLE_TEACHER:
+        div_ids = _teacher_assigned_division_ids(request.user)
+        if not div_ids:
+            return Response({"total": 0, "results": []})
+        qs = qs.filter(division_id__in=div_ids)
+
+    q = (request.query_params.get("q") or "").strip()
+    if q:
+        if role == UserProfile.ROLE_TEACHER:
+            qs = qs.filter(
+                Q(full_name__icontains=q)
+                | Q(admission_number__icontains=q)
+                | Q(roll_number__icontains=q)
+            )
+        else:
+            qs = qs.filter(
+                Q(full_name__icontains=q)
+                | Q(admission_number__icontains=q)
+                | Q(guardian__guardian_mobile_no__icontains=q)
+                | Q(guardian__father_mobile__icontains=q)
+                | Q(guardian__mother_mobile__icontains=q)
+                | Q(guardian__phone__icontains=q)
+                | Q(whatsapp_number__icontains=q)
+                | Q(current_class__name__icontains=q)
+                | Q(division__name__icontains=q)
+            )
+
+    class_id = request.query_params.get("class_id")
+    if class_id:
+        qs = qs.filter(current_class_id=class_id)
+    division_id = request.query_params.get("division_id")
+    if division_id:
+        qs = qs.filter(division_id=division_id)
+    status_filter = request.query_params.get("status")
+    if status_filter:
+        qs = qs.filter(status=status_filter.upper())
+
+    limit = min(int(request.query_params.get("limit", 150) or 150), 1000)
+    total = qs.count()
+    items = qs[:limit]
+    serializer_cls = StudentMinimalTeacherSerializer if role == UserProfile.ROLE_TEACHER else StudentBillingSerializer
+    return Response({
+        "total": total,
+        "results": serializer_cls(items, many=True).data,
+    })
+
+
+@api_view(["POST"])
+@permission_classes([IsStudentAdmin])
+def quick_register_student_view(request):
+    """Super Admin ONLY: register a student without duplicate admission numbers."""
+    data = request.data
+    adm_no = str(data.get("admission_number") or "").strip()
+    full_name = str(data.get("full_name") or "").strip()
+    if not adm_no or not full_name:
+        return Response(
+            {"detail": "Admission number and student name are required."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if Student.objects.filter(admission_number=adm_no).exists():
+        return Response(
+            {"detail": f"Student with admission number '{adm_no}' already exists."},
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    class_id = data.get("class_id")
+    division_id = data.get("division_id")
+    acad_id = data.get("academic_year_id")
+    school_cls = SchoolClass.objects.filter(pk=class_id).first() if class_id else None
+    division = Division.objects.filter(pk=division_id).first() if division_id else None
+    acad_year = (
+        AcademicYear.objects.filter(pk=acad_id).first()
+        if acad_id
+        else AcademicYear.get_current()
+    )
+
+    guardian_mob = str(data.get("mobile_number") or data.get("guardian_mobile_no") or "").strip()
+    wa_num = str(data.get("whatsapp_number") or "").strip() or guardian_mob
+    wa_consent = bool(data.get("whatsapp_consent")) if "whatsapp_consent" in data else bool(wa_num)
+
+    with transaction.atomic():
+        student = Student.objects.create(
+            admission_number=adm_no,
+            full_name=full_name,
+            gender=str(data.get("gender") or "").strip(),
+            current_class=school_cls,
+            division=division,
+            roll_number=str(data.get("roll_number") or "").strip(),
+            academic_year=acad_year,
+            whatsapp_number=wa_num,
+            whatsapp_consent=wa_consent,
+            status=Student.STATUS_ACTIVE,
+        )
+        StudentGuardian.objects.create(
+            student=student,
+            fathers_name=str(data.get("parent_name") or data.get("fathers_name") or "").strip(),
+            guardian_mobile_no=guardian_mob,
+            present_address=str(data.get("present_address") or "").strip(),
+        )
+        StudentAdditionalDetail.objects.create(student=student)
+        StudentTransport.objects.create(student=student)
+        StudentEnrollment.objects.create(
+            student=student,
+            academic_year=acad_year,
+            school_class=school_cls,
+            division=division,
+            roll_number=student.roll_number,
+            status=StudentEnrollment.STATUS_ENROLLED,
+            is_current=True,
+        )
+        _audit(
+            request,
+            "QUICK_REGISTER_STUDENT",
+            "Student",
+            str(student.id),
+            f"Registered student {student.admission_number} - {student.full_name}.",
+        )
+
+    return Response(StudentBillingSerializer(student).data, status=status.HTTP_201_CREATED)
+
+
+@api_view(["GET", "PATCH"])
+@permission_classes([CanAccessStudentsBilling])
+def student_detail_view(request, pk):
+    student = get_object_or_404(
+        Student.objects.select_related(
+            "current_class",
+            "division",
+            "academic_year",
+            "guardian",
+            "additional_detail",
+            "transport",
+        ),
+        pk=pk,
+    )
+    role = get_user_role(request.user)
+    if role == UserProfile.ROLE_TEACHER:
+        div_ids = _teacher_assigned_division_ids(request.user)
+        if not div_ids or student.division_id not in div_ids:
+            return Response({"detail": "Access restricted to your assigned division."}, status=403)
+
+    if request.method == "GET":
+        from store.models import StorePayment, StoreSale, StoreSaleItem
+        from decimal import Decimal
+
+        can_sensitive = is_super_admin(request.user) or role == UserProfile.ROLE_PRINCIPAL
+        is_teacher = role == UserProfile.ROLE_TEACHER
+        sales_qs = StoreSale.objects.filter(student=student).order_by("-bill_date")
+        active_sales = sales_qs.exclude(status=StoreSale.STATUS_CANCELLED)
+        total_purchase = sum((s.total_amount for s in active_sales), Decimal("0.00"))
+        total_paid = sum((s.paid_amount for s in active_sales), Decimal("0.00"))
+        outstanding = sum((s.pending_amount for s in active_sales), Decimal("0.00"))
+
+        purchase_history = [
+            {
+                "id": str(s.id),
+                "bill_number": s.bill_number,
+                "bill_date": s.bill_date.isoformat(),
+                "total_amount": str(s.total_amount),
+                "paid_amount": str(s.paid_amount),
+                "pending_amount": str(s.pending_amount),
+                "payment_mode": s.payment_mode,
+                "payment_status": s.payment_status,
+                "status": s.status,
+                "items": [
+                    {
+                        "product_name": it.product_name,
+                        "variant_label": it.variant_label,
+                        "quantity": it.quantity,
+                        "unit_rate": str(it.unit_rate),
+                        "line_total": str(it.line_total),
+                    }
+                    for it in s.items.all()
+                ],
+            }
+            for s in sales_qs[:100]
+        ]
+
+        payments_qs = StorePayment.objects.filter(student=student).order_by("-payment_date")[:100]
+        payment_history = [
+            {
+                "id": str(p.id),
+                "payment_number": p.payment_number,
+                "bill_number": p.sale.bill_number if p.sale_id else "",
+                "payment_date": p.payment_date.isoformat(),
+                "amount": str(p.amount),
+                "payment_method": p.payment_method,
+                "transaction_reference": p.transaction_reference,
+                "payment_type": p.payment_type,
+            }
+            for p in payments_qs
+        ]
+
+        att_qs = StudentAttendance.objects.filter(student=student).order_by("-attendance_date")[:60]
+
+        guardian = getattr(student, "guardian", None)
+        transport = getattr(student, "transport", None)
+        additional = getattr(student, "additional_detail", None)
+
+        payload = {
+            "basic": (
+                StudentMinimalTeacherSerializer(student).data
+                if is_teacher
+                else {
+                    **StudentBillingSerializer(student).data,
+                    "sl_no": student.sl_no,
+                    "admission_date": student.admission_date.isoformat() if student.admission_date else None,
+                    "admit_course": student.admit_course,
+                    "course_raw": student.course_raw,
+                    "division_raw": student.division_raw,
+                    "dob": student.dob.isoformat() if student.dob else None,
+                    "dob_in_words": student.dob_in_words,
+                    "age_as_on_ref": student.age_as_on_ref,
+                    "created_at": student.created_at.isoformat(),
+                }
+            ),
+            "guardian": {} if is_teacher else (StudentGuardianSerializer(guardian).data if guardian else {}),
+            "enrollments": StudentEnrollmentSerializer(
+                student.enrollments.select_related("academic_year", "school_class", "division"),
+                many=True,
+            ).data,
+            "transport": {} if is_teacher else (StudentTransportSerializer(transport).data if transport else {}),
+            "attendance_history": StudentAttendanceSerializer(att_qs, many=True).data,
+            "store_summary": {
+                "total_bills": active_sales.count(),
+                "total_purchase_amount": str(total_purchase),
+                "total_paid_amount": str(total_paid),
+                "outstanding_balance": str(outstanding),
+                "purchase_history": purchase_history,
+                "payment_history": payment_history,
+            },
+            "additional": (
+                StudentAdditionalDetailSerializer(additional).data
+                if (can_sensitive and additional)
+                else None
+            ),
+        }
+        return Response(payload)
+
+    # PATCH update: Strictly Super Admin ONLY
+    if not is_super_admin(request.user):
+        return Response({"detail": "Only Super Admin can edit student records."}, status=403)
+
+    data = request.data
+    with transaction.atomic():
+        # Storekeepers may update WhatsApp number/consent & basic contact; full edit for ADMIN
+        if "whatsapp_number" in data:
+            student.whatsapp_number = str(data.get("whatsapp_number") or "").strip()
+        if "whatsapp_consent" in data:
+            student.whatsapp_consent = bool(data.get("whatsapp_consent"))
+
+        if role == UserProfile.ROLE_ADMIN:
+            for field in (
+                "full_name",
+                "gender",
+                "roll_number",
+                "status",
+                "dob_in_words",
+                "age_as_on_ref",
+                "admit_course",
+            ):
+                if field in data:
+                    setattr(student, field, data[field] or "")
+            if "class_id" in data:
+                student.current_class = (
+                    SchoolClass.objects.filter(pk=data["class_id"]).first()
+                    if data["class_id"]
+                    else None
+                )
+            if "division_id" in data:
+                student.division = (
+                    Division.objects.filter(pk=data["division_id"]).first()
+                    if data["division_id"]
+                    else None
+                )
+            if "dob" in data:
+                student.dob = data["dob"] or None
+            if "admission_date" in data:
+                student.admission_date = data["admission_date"] or None
+
+            if isinstance(data.get("guardian"), dict):
+                g_obj, _ = StudentGuardian.objects.get_or_create(student=student)
+                for k, v in data["guardian"].items():
+                    if hasattr(g_obj, k) and k not in {"id", "student"}:
+                        setattr(g_obj, k, v or "")
+                g_obj.save()
+
+            if isinstance(data.get("transport"), dict):
+                t_obj, _ = StudentTransport.objects.get_or_create(student=student)
+                for k, v in data["transport"].items():
+                    if hasattr(t_obj, k) and k not in {"id", "student"}:
+                        setattr(t_obj, k, v or "")
+                t_obj.save()
+
+            if isinstance(data.get("additional"), dict):
+                a_obj, _ = StudentAdditionalDetail.objects.get_or_create(student=student)
+                for k, v in data["additional"].items():
+                    if hasattr(a_obj, k) and k not in {"id", "student"}:
+                        setattr(a_obj, k, v or "")
+                a_obj.save()
+
+        student.save()
+        _audit(
+            request,
+            "UPDATE_STUDENT",
+            "Student",
+            str(student.id),
+            f"Updated student {student.admission_number} - {student.full_name}.",
+        )
+    return Response(StudentBillingSerializer(student).data)
+
+
+@api_view(["POST"])
+@permission_classes([IsStudentAdmin])
+def promote_students_view(request):
+    """Promote/transfer selected students to a target class/division/academic year."""
+    student_ids = request.data.get("student_ids") or []
+    target_class_id = request.data.get("target_class_id")
+    target_division_id = request.data.get("target_division_id")
+    target_year_id = request.data.get("target_academic_year_id")
+    new_status = request.data.get("status")
+
+    target_cls = SchoolClass.objects.filter(pk=target_class_id).first() if target_class_id else None
+    target_div = Division.objects.filter(pk=target_division_id).first() if target_division_id else None
+    target_yr = (
+        AcademicYear.objects.filter(pk=target_year_id).first()
+        if target_year_id
+        else AcademicYear.get_current()
+    )
+
+    updated = 0
+    with transaction.atomic():
+        for stu in Student.objects.filter(id__in=student_ids):
+            if target_cls:
+                stu.current_class = target_cls
+            if target_division_id is not None:
+                stu.division = target_div
+            if target_yr:
+                stu.academic_year = target_yr
+            if new_status in {
+                Student.STATUS_ACTIVE,
+                Student.STATUS_INACTIVE,
+                Student.STATUS_TRANSFERRED,
+                Student.STATUS_PASSED_OUT,
+            }:
+                stu.status = new_status
+            stu.save()
+
+            StudentEnrollment.objects.filter(student=stu, is_current=True).update(is_current=False)
+            StudentEnrollment.objects.update_or_create(
+                student=stu,
+                academic_year=target_yr,
+                defaults={
+                    "school_class": stu.current_class,
+                    "division": stu.division,
+                    "roll_number": stu.roll_number,
+                    "status": (
+                        StudentEnrollment.STATUS_TRANSFERRED
+                        if stu.status == Student.STATUS_TRANSFERRED
+                        else StudentEnrollment.STATUS_PROMOTED
+                    ),
+                    "is_current": True,
+                },
+            )
+            updated += 1
+
+        _audit(
+            request,
+            "PROMOTE_STUDENTS",
+            "Student",
+            "",
+            f"Updated/promoted {updated} students.",
+        )
+    return Response({"updated_count": updated})
+
+
+@api_view(["POST"])
+@permission_classes([IsStudentAdmin])
+@parser_classes([MultiPartParser])
+def students_csv_preview_view(request):
+    upload = request.FILES.get("file")
+    academic_year = (request.data.get("academic_year") or "2026-27").strip()
+    if not upload:
+        return Response({"detail": "CSV file is required."}, status=400)
+    try:
+        res = validate_and_prepare_students_csv(upload.read(), academic_year_name=academic_year)
+        res.pop("valid_records_internal", None)
+        return Response(res)
+    except ValueError as exc:
+        return Response({"detail": str(exc)}, status=400)
+
+
+@api_view(["POST"])
+@permission_classes([IsStudentAdmin])
+@parser_classes([MultiPartParser])
+def students_csv_commit_view(request):
+    upload = request.FILES.get("file")
+    academic_year = (request.data.get("academic_year") or "2026-27").strip()
+    update_existing = str(request.data.get("update_existing", "true")).lower() in ("1", "true", "yes")
+    if not upload:
+        return Response({"detail": "CSV file is required."}, status=400)
+    try:
+        res = commit_students_csv_import(
+            upload.read(),
+            upload.name,
+            academic_year_name=academic_year,
+            update_existing=update_existing,
+            actor=request.user,
+        )
+        _audit(
+            request,
+            "IMPORT_STUDENTS_CSV",
+            "StudentImportLog",
+            res["import_log_id"],
+            f"Imported CSV '{upload.name}': created={res['created_count']}, updated={res['updated_count']}, errors={res['error_count']}.",
+        )
+        return Response(res)
+    except ValueError as exc:
+        return Response({"detail": str(exc)}, status=400)
+
+
+@api_view(["POST"])
+@permission_classes([IsStudentAdmin])
+def students_import_errors_csv_view(request):
+    errors = request.data.get("errors") or []
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["Row", "Admission Number", "Student Name", "Error"])
+    for err in errors:
+        writer.writerow([
+            err.get("row", ""),
+            err.get("admission_number", ""),
+            err.get("name", ""),
+            err.get("error", ""),
+        ])
+    resp = HttpResponse(buf.getvalue().encode("utf-8-sig"), content_type="text/csv; charset=utf-8")
+    resp["Content-Disposition"] = 'attachment; filename="student_import_errors.csv"'
+    return resp
+
+
+@api_view(["GET"])
+@permission_classes([IsStudentAdmin])
+def students_import_logs_view(request):
+    logs = StudentImportLog.objects.all()[:50]
+    return Response(StudentImportLogSerializer(logs, many=True).data)
+
+
+@api_view(["GET"])
+@permission_classes([IsStudentAdmin])
+def students_export_csv_view(request):
+    qs = Student.objects.all()
+    class_id = request.query_params.get("class_id")
+    if class_id:
+        qs = qs.filter(current_class_id=class_id)
+    csv_bytes = export_students_csv_bytes(qs)
+    resp = HttpResponse(csv_bytes, content_type="text/csv; charset=utf-8")
+    resp["Content-Disposition"] = 'attachment; filename="ies_students_export.csv"'
+    return resp
+
+
+@api_view(["GET"])
+@permission_classes([CanMarkStudentAttendance])
+def student_attendance_list_view(request):
+    target_date_raw = request.query_params.get("date")
+    try:
+        target_date = datetime.strptime(target_date_raw, "%Y-%m-%d").date() if target_date_raw else timezone.localdate()
+    except ValueError:
+        target_date = timezone.localdate()
+
+    class_id = request.query_params.get("class_id")
+    division_id = request.query_params.get("division_id")
+
+    students_qs = Student.objects.filter(status=Student.STATUS_ACTIVE).select_related(
+        "current_class", "division", "guardian"
+    )
+    role = get_user_role(request.user)
+    if role == UserProfile.ROLE_TEACHER:
+        div_ids = _teacher_assigned_division_ids(request.user)
+        if not div_ids:
+            return Response({"date": target_date.isoformat(), "rows": []})
+        students_qs = students_qs.filter(division_id__in=div_ids)
+    if class_id:
+        students_qs = students_qs.filter(current_class_id=class_id)
+    if division_id:
+        students_qs = students_qs.filter(division_id=division_id)
+
+    students = list(students_qs[:500])
+    existing_map = {
+        str(rec.student_id): rec
+        for rec in StudentAttendance.objects.filter(
+            attendance_date=target_date,
+            student_id__in=[s.id for s in students],
+        )
+    }
+
+    rows = []
+    for stu in students:
+        rec = existing_map.get(str(stu.id))
+        g = getattr(stu, "guardian", None)
+        rows.append({
+            "student_id": str(stu.id),
+            "admission_number": stu.admission_number,
+            "full_name": stu.full_name,
+            "roll_number": stu.roll_number,
+            "class_id": str(stu.current_class_id) if stu.current_class_id else None,
+            "class_name": stu.current_class.name if stu.current_class else "",
+            "division_id": str(stu.division_id) if stu.division_id else None,
+            "division_name": stu.division.name if stu.division else "",
+            "whatsapp_number": stu.whatsapp_number,
+            "whatsapp_consent": stu.whatsapp_consent,
+            "guardian_mobile": g.primary_mobile() if g else "",
+            "has_photo": (not os.getenv("VERCEL")) and bool(stu.photo_filename),
+            "attendance_date": target_date.isoformat(),
+            "status": rec.status if rec else "UNMARKED",
+            "remarks": rec.remarks if rec else "",
+            "whatsapp_queued": rec.whatsapp_queued if rec else False,
+        })
+    return Response({"date": target_date.isoformat(), "rows": rows})
+
+
+@api_view(["POST"])
+@permission_classes([CanMarkStudentAttendance])
+def mark_student_attendance_view(request):
+    target_date_raw = request.data.get("date")
+    try:
+        target_date = datetime.strptime(target_date_raw, "%Y-%m-%d").date() if target_date_raw else timezone.localdate()
+    except ValueError:
+        target_date = timezone.localdate()
+
+    entries = request.data.get("entries") or []
+    queue_absent_whatsapp = bool(request.data.get("queue_absent_whatsapp", True))
+    if not entries:
+        return Response({"detail": "Attendance entries are required."}, status=400)
+
+    saved = 0
+    queued_wa = 0
+    role = get_user_role(request.user)
+    teacher_div_ids = _teacher_assigned_division_ids(request.user) if role == UserProfile.ROLE_TEACHER else None
+    with transaction.atomic():
+        for item in entries:
+            sid = item.get("student_id")
+            st_code = str(item.get("status") or "").upper()
+            if st_code not in {
+                StudentAttendance.STATUS_PRESENT,
+                StudentAttendance.STATUS_ABSENT,
+                StudentAttendance.STATUS_LEAVE,
+                StudentAttendance.STATUS_LATE,
+            }:
+                continue
+            stu = Student.objects.select_related("current_class", "division", "guardian").filter(pk=sid).first()
+            if not stu:
+                continue
+            if role == UserProfile.ROLE_TEACHER and (not teacher_div_ids or stu.division_id not in teacher_div_ids):
+                continue
+
+            rec, _ = StudentAttendance.objects.update_or_create(
+                student=stu,
+                attendance_date=target_date,
+                defaults={
+                    "school_class": stu.current_class,
+                    "division": stu.division,
+                    "status": st_code,
+                    "remarks": str(item.get("remarks") or "").strip(),
+                    "marked_by": request.user,
+                    "marked_by_username": request.user.username,
+                },
+            )
+            saved += 1
+
+            if queue_absent_whatsapp and st_code == StudentAttendance.STATUS_ABSENT and not rec.whatsapp_queued:
+                g = getattr(stu, "guardian", None)
+                wa_raw = (stu.whatsapp_number or (g.primary_mobile() if g else "")).strip()
+                wa_phone = normalize_whatsapp_phone(wa_raw)
+                if (stu.whatsapp_consent or wa_raw) and wa_phone:
+                    idem_key = f"STU_ABSENT:{stu.id}:{target_date.isoformat()}"
+                    if not WhatsAppDeliveryLog.objects.filter(idempotency_key=idem_key).exists():
+                        cls_label = f"{stu.current_class.name if stu.current_class else ''} {stu.division.name if stu.division else ''}".strip()
+                        msg = (
+                            f"Dear Parent,\n\n"
+                            f"Student Absence Alert:\n"
+                            f"Student: {stu.full_name}\n"
+                            f"Admission No: {stu.admission_number}\n"
+                            f"Class: {cls_label}\n"
+                            f"Date: {target_date.strftime('%d/%m/%Y')}\n"
+                            f"Status: ABSENT\n\n"
+                            f"Please inform the class teacher if on leave.\n"
+                            f"Irshad English School, Melattur"
+                        )
+                        WhatsAppDeliveryLog.objects.create(
+                            report_date=target_date,
+                            recipient_name=stu.full_name,
+                            recipient_phone=wa_phone,
+                            message_type="STUDENT_ABSENT",
+                            source_module="STUDENTS",
+                            idempotency_key=idem_key,
+                            status=WhatsAppDeliveryLog.STATUS_QUEUED,
+                            payload_preview=msg[:1000],
+                            full_message=msg,
+                        )
+                        rec.whatsapp_queued = True
+                        rec.save(update_fields=["whatsapp_queued"])
+                        queued_wa += 1
+
+    return Response({"saved_count": saved, "whatsapp_queued_count": queued_wa})
+
+
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+
+
+@api_view(["GET", "PATCH"])
+@permission_classes([CanAccessStudentsBilling])
+def student_photo_config_view(request):
+    """Local-only folder location for student photos (never synced to Supabase)."""
+    if os.getenv("VERCEL"):
+        return Response({
+            "local_only": True,
+            "available": False,
+            "folder_path": "",
+            "resolved_path": "",
+            "detail": "Student photos are stored locally on the school LAN server only.",
+        })
+    cfg = StudentPhotoConfig.get_solo()
+    if request.method == "GET":
+        rdir = cfg.resolved_dir()
+        return Response({
+            "local_only": True,
+            "available": True,
+            "folder_path": cfg.folder_path,
+            "resolved_path": str(rdir),
+            "exists": rdir.exists(),
+        })
+    if not is_super_admin(request.user):
+        return Response({"detail": "Only Super Admin can update photo folder location."}, status=403)
+    new_path = str(request.data.get("folder_path") or "").strip()
+    cfg.folder_path = new_path
+    cfg.save(update_fields=["folder_path", "updated_at"])
+    rdir = cfg.resolved_dir()
+    rdir.mkdir(parents=True, exist_ok=True)
+    _audit(request, "UPDATE_PHOTO_FOLDER", "StudentPhotoConfig", str(cfg.id), f"Set local photo folder: {rdir}")
+    return Response({
+        "local_only": True,
+        "available": True,
+        "folder_path": cfg.folder_path,
+        "resolved_path": str(rdir),
+        "exists": rdir.exists(),
+    })
+
+
+def _normalize_photo_name(text: str) -> str:
+    return re.sub(r"[\s._\-]+", " ", (text or "").strip().upper()).strip()
+
+
+def _compact_photo_name(text: str) -> str:
+    return re.sub(r"[^A-Z0-9]+", "", (text or "").upper())
+
+
+def _build_student_photo_lookup():
+    """Build admission-number and normalized student-name indexes for photo matching."""
+    by_adm = {}
+    by_name = {}
+    by_compact = {}
+    # Order ACTIVE students first so exact-name collisions prefer active students
+    qs = Student.objects.all().order_by("status", "admission_number")
+    for s in qs:
+        adm_key = (s.admission_number or "").strip().upper()
+        if adm_key:
+            by_adm[adm_key] = s
+        n_key = _normalize_photo_name(s.full_name)
+        if n_key:
+            by_name.setdefault(n_key, s)
+        c_key = _compact_photo_name(s.full_name)
+        if c_key:
+            by_compact.setdefault(c_key, s)
+    return by_adm, by_name, by_compact
+
+
+def _match_student_photo_stem(raw_stem: str, by_adm: dict, by_name: dict, by_compact: dict):
+    """Match an image filename stem against Admission Number first, then Student Name."""
+    stem = (raw_stem or "").strip().upper()
+    if not stem:
+        return None
+    # 1. Exact Admission Number or delimited token match (e.g. KG1837, KG1837 - ESHAL OP)
+    if stem in by_adm:
+        return by_adm[stem]
+    tokens = [t for t in re.split(r"[\s_\-]+", stem) if t]
+    for tok in tokens:
+        if tok in by_adm:
+            return by_adm[tok]
+
+    # 2. Normalized Student Name match (e.g. "ESHAL OP", "01. ESHAL OP", "ESHAL OP (LKG-A)")
+    cleaned = re.sub(r"\([^)]*\)", "", stem).strip()
+    variants = [cleaned, re.sub(r"^\d+[\s._\-]+", "", cleaned).strip()]
+    for cand in variants:
+        norm = _normalize_photo_name(cand)
+        if norm and norm in by_name:
+            return by_name[norm]
+        comp = _compact_photo_name(cand)
+        if comp and comp in by_compact:
+            return by_compact[comp]
+    return None
+
+
+@api_view(["POST"])
+@permission_classes([IsStudentAdmin])
+def student_photo_scan_view(request):
+    """Scan local photo folder and match files named by Admission Number or Student Name."""
+    if os.getenv("VERCEL"):
+        return Response({"detail": "Local-only feature unavailable on Vercel."}, status=400)
+    cfg = StudentPhotoConfig.get_solo()
+    if "folder_path" in request.data:
+        cfg.folder_path = str(request.data.get("folder_path") or "").strip()
+        cfg.save(update_fields=["folder_path", "updated_at"])
+    base_dir = cfg.resolved_dir()
+    if not base_dir.exists() or not base_dir.is_dir():
+        return Response({"detail": f"Folder does not exist: {base_dir}"}, status=400)
+
+    by_adm, by_name, by_compact = _build_student_photo_lookup()
+    matched = 0
+    total_files = 0
+    for root, _dirs, files in os.walk(base_dir):
+        for fname in files:
+            ext = Path(fname).suffix.lower()
+            if ext not in IMAGE_EXTS:
+                continue
+            total_files += 1
+            stu = _match_student_photo_stem(Path(fname).stem, by_adm, by_name, by_compact)
+            if stu:
+                rel = str(Path(root, fname).relative_to(base_dir))
+                if stu.photo_filename != rel:
+                    stu.photo_filename = rel
+                    stu.save(update_fields=["photo_filename", "updated_at"])
+                matched += 1
+    _audit(request, "SCAN_STUDENT_PHOTOS", "StudentPhotoConfig", str(cfg.id), f"Scanned {base_dir}: matched {matched}/{total_files} photos.")
+    return Response({
+        "folder_path": str(base_dir),
+        "total_image_files": total_files,
+        "matched_students": matched,
+    })
+
+
+@api_view(["POST"])
+@permission_classes([IsStudentAdmin])
+def student_photo_browse_view(request):
+    """Open native folder picker on local host machine (macOS/Windows) and return chosen path."""
+    if os.getenv("VERCEL"):
+        return Response({"supported": False, "detail": "Local-only feature."}, status=400)
+    import platform
+    import subprocess
+
+    chosen = ""
+    sys_name = platform.system()
+    try:
+        if sys_name == "Darwin":
+            res = subprocess.run(
+                [
+                    "osascript",
+                    "-e",
+                    'POSIX path of (choose folder with prompt "Select Student Photos Folder")',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if res.returncode == 0:
+                chosen = res.stdout.strip().rstrip("/")
+        elif sys_name == "Windows":
+            ps_script = (
+                "Add-Type -AssemblyName System.Windows.Forms;"
+                "$f = New-Object System.Windows.Forms.FolderBrowserDialog;"
+                "if($f.ShowDialog() -eq 'OK'){Write-Output $f.SelectedPath}"
+            )
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if res.returncode == 0:
+                chosen = res.stdout.strip()
+        else:
+            return Response({"supported": False, "folder_path": ""})
+    except Exception:
+        return Response({"supported": False, "folder_path": ""})
+
+    if not chosen:
+        return Response({"supported": True, "cancelled": True, "folder_path": ""})
+
+    cfg = StudentPhotoConfig.get_solo()
+    cfg.folder_path = chosen
+    cfg.save(update_fields=["folder_path", "updated_at"])
+    return Response({"supported": True, "cancelled": False, "folder_path": chosen})
+
+
+@api_view(["POST"])
+@permission_classes([IsStudentAdmin])
+@parser_classes([MultiPartParser])
+def student_photo_bulk_upload_view(request):
+    """Accept multiple image files from a browser folder picker and match by Admission Number or Student Name locally."""
+    if os.getenv("VERCEL"):
+        return Response({"detail": "Local-only feature unavailable on Vercel."}, status=400)
+    files = request.FILES.getlist("photos") or request.FILES.getlist("files")
+    if not files:
+        return Response({"detail": "No image files received."}, status=400)
+
+    cfg = StudentPhotoConfig.get_solo()
+    base_dir = cfg.resolved_dir().resolve()
+    base_dir.mkdir(parents=True, exist_ok=True)
+
+    by_adm, by_name, by_compact = _build_student_photo_lookup()
+    saved_files = 0
+    matched = 0
+    for f in files:
+        ext = Path(f.name).suffix.lower()
+        if ext not in IMAGE_EXTS or f.size > 5 * 1024 * 1024:
+            continue
+        stu = _match_student_photo_stem(Path(f.name).stem, by_adm, by_name, by_compact)
+        if not stu:
+            continue
+        safe_adm = re.sub(r"[^A-Za-z0-9_-]", "_", stu.admission_number)
+        rel_name = f"{safe_adm}{ext}"
+        dest = (base_dir / rel_name).resolve()
+        if not str(dest).startswith(str(base_dir)):
+            continue
+        with open(dest, "wb") as fp:
+            for chunk in f.chunks():
+                fp.write(chunk)
+        saved_files += 1
+        if stu.photo_filename != rel_name:
+            stu.photo_filename = rel_name
+            stu.save(update_fields=["photo_filename", "updated_at"])
+        matched += 1
+
+    _audit(
+        request,
+        "UPLOAD_STUDENT_PHOTOS_FOLDER",
+        "StudentPhotoConfig",
+        str(cfg.id),
+        f"Uploaded & matched {matched} student photos into {base_dir}.",
+    )
+    return Response({
+        "folder_path": str(base_dir),
+        "saved_files": saved_files,
+        "matched_students": matched,
+    })
+
+
+@api_view(["GET", "POST"])
+@permission_classes([AllowAny])
+@parser_classes([MultiPartParser])
+def student_photo_view(request, pk):
+    """Serve or upload a student's local photo (blocked on Vercel)."""
+    if os.getenv("VERCEL"):
+        return Response({"detail": "Local-only student photos are not stored in cloud."}, status=404)
+
+    # Authenticate via header user OR ?t=<token> for native <img> loading
+    user = request.user if getattr(request, "user", None) and request.user.is_authenticated else None
+    if user is None:
+        tok_key = (request.query_params.get("t") or "").strip()
+        if tok_key:
+            tok = Token.objects.select_related("user").filter(key=tok_key, user__is_active=True).first()
+            user = tok.user if tok else None
+    if user is None:
+        return Response({"detail": "Authentication required."}, status=401)
+
+    role = get_user_role(user)
+    if role in {UserProfile.ROLE_REPORT_VIEWER, UserProfile.ROLE_OFFICIAL}:
+        return Response({"detail": "Permission denied."}, status=403)
+
+    student = get_object_or_404(Student, pk=pk)
+    if role == UserProfile.ROLE_TEACHER:
+        div_ids = _teacher_assigned_division_ids(user)
+        if not div_ids or student.division_id not in div_ids:
+            return Response({"detail": "Access restricted to your assigned class."}, status=403)
+
+    cfg = StudentPhotoConfig.get_solo()
+    base_dir = cfg.resolved_dir().resolve()
+
+    if request.method == "POST":
+        if not is_super_admin(user):
+            return Response({"detail": "Only Super Admin can upload student photos."}, status=403)
+        upload = request.FILES.get("photo") or request.FILES.get("file")
+        if not upload:
+            return Response({"detail": "Photo file is required."}, status=400)
+        ext = Path(upload.name).suffix.lower()
+        if ext not in IMAGE_EXTS:
+            return Response({"detail": "Unsupported image format. Use JPG, PNG, or WEBP."}, status=400)
+        if upload.size > 5 * 1024 * 1024:
+            return Response({"detail": "Photo size must be under 5 MB."}, status=400)
+
+        base_dir.mkdir(parents=True, exist_ok=True)
+        safe_adm = re.sub(r"[^A-Za-z0-9_-]", "_", student.admission_number)
+        rel_name = f"{safe_adm}{ext}"
+        dest = (base_dir / rel_name).resolve()
+        if not str(dest).startswith(str(base_dir)):
+            return Response({"detail": "Invalid path."}, status=400)
+
+        with open(dest, "wb") as fp:
+            for chunk in upload.chunks():
+                fp.write(chunk)
+        student.photo_filename = rel_name
+        student.save(update_fields=["photo_filename", "updated_at"])
+        return Response({"has_photo": True, "photo_filename": rel_name})
+
+    if not student.photo_filename:
+        return Response({"detail": "No photo."}, status=404)
+    target_file = (base_dir / student.photo_filename).resolve()
+    if not str(target_file).startswith(str(base_dir)) or not target_file.is_file():
+        return Response({"detail": "Photo file missing on local disk."}, status=404)
+    ctype, _ = mimetypes.guess_type(str(target_file))
+    return FileResponse(open(target_file, "rb"), content_type=ctype or "image/jpeg")

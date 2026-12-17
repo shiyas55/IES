@@ -34,6 +34,7 @@ from attendance.services.cloud_sync_service import (
 from attendance.services.rules_engine import run_auto_checkout_job
 from attendance.services.sync_service import sync_from_essl_direct, sync_from_smartoffice
 from attendance.services.whatsapp_service import (
+    flush_queued_whatsapp_messages,
     send_absent_teacher_alerts,
     send_daily_reports_to_recipients,
     send_late_teacher_alerts,
@@ -340,6 +341,13 @@ class Command(BaseCommand):
                                     send_weekly_reports(today)
                 except Exception:
                     logger.exception("WhatsApp check error")
+
+                # 5b) Flush centralized queued WhatsApp messages (Store receipts, payment alerts, student absentees)
+                if not once_mode:
+                    try:
+                        flush_queued_whatsapp_messages(limit=25)
+                    except Exception:
+                        logger.exception("WhatsApp queue flush error")
 
                 hb_status = (
                     ServiceHeartbeat.STATUS_DEGRADED if cycle_error else ServiceHeartbeat.STATUS_RUNNING

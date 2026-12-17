@@ -10,11 +10,19 @@ from django.utils import timezone
 class UserProfile(models.Model):
     ROLE_ADMIN = "ADMIN"
     ROLE_PRINCIPAL = "PRINCIPAL"
+    ROLE_STOREKEEPER = "STOREKEEPER"
+    ROLE_ACCOUNTANT = "ACCOUNTANT"
+    ROLE_TEACHER = "TEACHER"
+    ROLE_OFFICIAL = "OFFICIAL"
     ROLE_VIEWER = "VIEWER"
     ROLE_REPORT_VIEWER = "REPORT_VIEWER"
     ROLE_CHOICES = [
         (ROLE_ADMIN, "Administrator"),
         (ROLE_PRINCIPAL, "Principal"),
+        (ROLE_STOREKEEPER, "Storekeeper"),
+        (ROLE_ACCOUNTANT, "Accountant"),
+        (ROLE_TEACHER, "Class Teacher"),
+        (ROLE_OFFICIAL, "Official (Teacher Attendance Only)"),
         (ROLE_VIEWER, "Staff Viewer"),
         (ROLE_REPORT_VIEWER, "Report Viewer (Reports & Download Only)"),
     ]
@@ -522,6 +530,9 @@ class WhatsAppDeliveryLog(models.Model):
     retry_count = models.IntegerField(default=0)
     error_message = models.TextField(blank=True, default="")
     payload_preview = models.TextField(blank=True, default="")
+    full_message = models.TextField(blank=True, default="")
+    source_module = models.CharField(max_length=32, default="ATTENDANCE", db_index=True)
+    idempotency_key = models.CharField(max_length=120, blank=True, default="", db_index=True)
 
     class Meta:
         ordering = ["-sent_at"]

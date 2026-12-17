@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { apiRequest, getStoredToken, getStoredUser, setStoredToken, setStoredUser } from "./api/client";
 import { subscribeAttendanceRealtime } from "./lib/supabaseClient";
-import Layout from "./components/Layout";
+import Layout, { ALL_NAV_ITEMS, getAllowedNavItems } from "./components/Layout";
 import LoginPage from "./pages/LoginPage";
 import DashboardPage from "./pages/DashboardPage";
 import TeachersPage from "./pages/TeachersPage";
@@ -14,11 +14,60 @@ import DevicesPage from "./pages/DevicesPage";
 import SyncMonitorPage from "./pages/SyncMonitorPage";
 import SettingsPage from "./pages/SettingsPage";
 
+// Central Student Portal
+import StudentsDirectoryPage from "./pages/students/StudentsDirectoryPage";
+import StudentAttendancePage from "./pages/students/StudentAttendancePage";
+
+// School Store & Billing Portal
+import StoreDashboardPage from "./pages/store/StoreDashboardPage";
+import NewBillPage from "./pages/store/NewBillPage";
+import { CategoriesPage, ProductsPage } from "./pages/store/ProductsAndCategoriesPage";
+import BookPackagesPage from "./pages/store/BookPackagesPage";
+import {
+  StockEntryPage,
+  StockManagementPage,
+  SuppliersPage,
+} from "./pages/store/StockAndSuppliersPage";
+import {
+  PendingPaymentsPage,
+  SalesHistoryPage,
+  SalesReturnsPage,
+} from "./pages/store/SalesAndPaymentsPage";
+import {
+  StoreReportsPage,
+  StoreSettingsPage,
+} from "./pages/store/StoreReportsAndSettingsPage";
+
+function detectLoginPortal(pathname) {
+  const clean = (pathname || "/").replace(/\/+$/, "") || "/";
+  if (clean === "/teacher-login" || clean === "/login/teacher") return "TEACHER";
+  if (clean === "/official-login" || clean === "/login/official") return "OFFICIAL";
+  return "DEFAULT";
+}
+
+function pageIdFromPath(pathname, role) {
+  const clean = (pathname || "/").replace(/\/+$/, "") || "/";
+  const allowed = getAllowedNavItems(role);
+  const byPath = allowed.find((item) => item.path === clean);
+  if (byPath) return byPath.id;
+  if (role === "REPORT_VIEWER") return "reports";
+  if (role === "OFFICIAL") return "daily";
+  if (role === "STOREKEEPER" || role === "TEACHER") return "store_billing";
+  if (role === "ACCOUNTANT") return "store_payments";
+  return "dashboard";
+}
+
 export default function App() {
   const [user, setUser] = useState(() => (getStoredToken() ? getStoredUser() : null));
   const [authChecking, setAuthChecking] = useState(() => Boolean(getStoredToken() && !getStoredUser()));
+  const [loginPortal, setLoginPortal] = useState(() =>
+    detectLoginPortal(typeof window !== "undefined" ? window.location.pathname : "/")
+  );
   const [activePage, setActivePage] = useState(() =>
-    getStoredToken() && getStoredUser()?.role === "REPORT_VIEWER" ? "reports" : "dashboard"
+    pageIdFromPath(
+      typeof window !== "undefined" ? window.location.pathname : "/",
+      getStoredToken() ? getStoredUser()?.role : null
+    )
   );
   const [selectedDate, setSelectedDate] = useState("");
   const [deptFilter, setDeptFilter] = useState("");
@@ -27,6 +76,28 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [isOnline, setIsOnline] = useState(typeof navigator !== "undefined" ? navigator.onLine : true);
   const [lastUpdatedAt, setLastUpdatedAt] = useState(null);
+
+  const navigateTo = useCallback(
+    (pageId) => {
+      const allowed = getAllowedNavItems(user?.role);
+      const target = allowed.find((n) => n.id === pageId) || allowed[0];
+      if (!target) return;
+      setActivePage(target.id);
+      if (typeof window !== "undefined" && window.location.pathname !== target.path) {
+        window.history.pushState({ pageId: target.id }, "", target.path);
+      }
+    },
+    [user?.role]
+  );
+
+  useEffect(() => {
+    const onPop = () => {
+      setLoginPortal(detectLoginPortal(window.location.pathname));
+      setActivePage(pageIdFromPath(window.location.pathname, user?.role));
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [user?.role]);
 
   const loadSyncStatus = useCallback(() => {
     apiRequest("/sync/status/")
@@ -79,7 +150,6 @@ export default function App() {
     const unsubscribe = subscribeAttendanceRealtime(() => {
       triggerManualRefresh();
     });
-    // Periodic reconciliation refetch every 45s while tab is visible
     const timer = setInterval(() => {
       if (document.visibilityState === "visible" && navigator.onLine) {
         triggerManualRefresh();
@@ -101,13 +171,9 @@ export default function App() {
       .then((u) => {
         setUser(u);
         setStoredUser(u);
-        if (u?.role === "REPORT_VIEWER") {
-          setActivePage("reports");
-        }
+        setActivePage(pageIdFromPath(window.location.pathname, u?.role));
       })
-      .catch(() => {
-        // Keep persistent token across offline/timeout; 401 handler inside apiRequest clears invalid tokens
-      })
+      .catch(() => {})
       .finally(() => setAuthChecking(false));
 
     const handleUnauth = () => {
@@ -121,7 +187,12 @@ export default function App() {
   const handleLoginSuccess = (u) => {
     setUser(u);
     setStoredUser(u);
-    setActivePage(u?.role === "REPORT_VIEWER" ? "reports" : "dashboard");
+    const nextPage = pageIdFromPath(window.location.pathname, u?.role);
+    setActivePage(nextPage);
+    const navObj = ALL_NAV_ITEMS.find((n) => n.id === nextPage);
+    if (navObj && window.location.pathname !== navObj.path) {
+      window.history.replaceState({ pageId: nextPage }, "", navObj.path);
+    }
   };
 
   const handleLogout = async () => {
@@ -164,16 +235,48 @@ export default function App() {
   }
 
   if (!user) {
-    return <LoginPage onLoginSuccess={handleLoginSuccess} />;
+    return (
+      <LoginPage
+        portalMode={loginPortal}
+        onSwitchPortal={(mode) => {
+          setLoginPortal(mode);
+          const nextUrl =
+            mode === "TEACHER"
+              ? "/teacher-login"
+              : mode === "OFFICIAL"
+              ? "/official-login"
+              : "/";
+          if (typeof window !== "undefined" && window.location.pathname !== nextUrl) {
+            window.history.pushState({}, "", nextUrl);
+          }
+        }}
+        onLoginSuccess={handleLoginSuccess}
+      />
+    );
   }
 
   const isReportOnly = user?.role === "REPORT_VIEWER";
+  const isOfficial = user?.role === "OFFICIAL";
+  const isSuperAdmin = Boolean(user?.is_superuser);
 
   const renderPage = () => {
     if (isReportOnly) {
       return <ReportsPage selectedDate={selectedDate} userRole={user.role} />;
     }
+    if (isOfficial && !["daily", "late", "absentees", "early", "reports"].includes(activePage)) {
+      return (
+        <AttendanceTablePage
+          mode="daily"
+          selectedDate={selectedDate}
+          onDateChange={setSelectedDate}
+          initialDepartment={deptFilter}
+          userRole={user.role}
+          refreshKey={refreshKey}
+        />
+      );
+    }
     switch (activePage) {
+      // Staff Attendance Portal (Preserved)
       case "dashboard":
         return (
           <DashboardPage
@@ -195,7 +298,7 @@ export default function App() {
           <DepartmentsPage
             onOpenDepartment={(deptId) => {
               setDeptFilter(String(deptId));
-              setActivePage("daily");
+              navigateTo("daily");
             }}
           />
         );
@@ -239,6 +342,57 @@ export default function App() {
         );
       case "settings":
         return <SettingsPage userRole={user.role} />;
+
+      // Central Student Portal
+      case "students_directory":
+      case "store_students":
+        return (
+          <StudentsDirectoryPage
+            userRole={user.role}
+            isSuperAdmin={isSuperAdmin}
+            onOpenNewBill={(stu) => {
+              try {
+                localStorage.setItem(
+                  "ies_store_pos_draft_v1",
+                  JSON.stringify({ selectedStudent: stu, cart: [], paymentMode: "CASH", billDiscount: "0" })
+                );
+              } catch {
+                // ignore
+              }
+              navigateTo("store_billing");
+            }}
+          />
+        );
+      case "student_attendance":
+        return <StudentAttendancePage userRole={user.role} />;
+
+      // School Store & Billing Portal
+      case "store_dashboard":
+        return <StoreDashboardPage onNavigate={navigateTo} />;
+      case "store_billing":
+        return <NewBillPage isOnline={isOnline} onNavigate={navigateTo} user={user} />;
+      case "store_products":
+        return <ProductsPage userRole={user.role} isSuperAdmin={isSuperAdmin} />;
+      case "store_categories":
+        return <CategoriesPage userRole={user.role} isSuperAdmin={isSuperAdmin} />;
+      case "store_packages":
+        return <BookPackagesPage userRole={user.role} isSuperAdmin={isSuperAdmin} />;
+      case "store_stock_entry":
+        return <StockEntryPage userRole={user.role} isSuperAdmin={isSuperAdmin} />;
+      case "store_inventory":
+        return <StockManagementPage userRole={user.role} isSuperAdmin={isSuperAdmin} />;
+      case "store_sales":
+        return <SalesHistoryPage userRole={user.role} isSuperAdmin={isSuperAdmin} />;
+      case "store_payments":
+        return <PendingPaymentsPage userRole={user.role} />;
+      case "store_returns":
+        return <SalesReturnsPage userRole={user.role} isSuperAdmin={isSuperAdmin} />;
+      case "store_suppliers":
+        return <SuppliersPage userRole={user.role} isSuperAdmin={isSuperAdmin} />;
+      case "store_reports":
+        return <StoreReportsPage />;
+      case "store_settings":
+        return <StoreSettingsPage userRole={user.role} isSuperAdmin={isSuperAdmin} />;
       default:
         return null;
     }
@@ -249,11 +403,11 @@ export default function App() {
       activePage={isReportOnly ? "reports" : activePage}
       onNavigate={(page) => {
         if (isReportOnly) {
-          setActivePage("reports");
+          navigateTo("reports");
           return;
         }
         if (page !== "daily") setDeptFilter("");
-        setActivePage(page);
+        navigateTo(page);
       }}
       user={user}
       syncStatus={syncStatus}

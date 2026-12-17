@@ -51,6 +51,7 @@ from attendance.permissions import (
     IsAdminOrPrincipalReadOnly,
     IsAdminRole,
     IsNotReportViewer,
+    IsSuperAdmin,
     get_user_role,
 )
 from attendance.serializers import (
@@ -80,10 +81,12 @@ from attendance.services.cloud_sync_service import (
     delete_user_account_from_supabase,
     enqueue_all_unsynced,
     enqueue_entities,
+    get_supabase_storage_status,
     is_supabase_target_available,
     process_sync_queue,
     reconcile_with_supabase,
     retry_failed_queue_items,
+    sync_lightweight_students_to_supabase,
     sync_user_account_to_supabase,
     test_local_db_connection,
     test_supabase_connection,
@@ -269,6 +272,20 @@ def _build_sync_status_payload(force_refresh: bool = False) -> dict:
     return dict(payload)
 
 
+def _user_assigned_divisions(user) -> list[dict]:
+    from students.models import Division
+
+    return [
+        {
+            "id": str(d.id),
+            "class_id": str(d.school_class_id),
+            "class_name": d.school_class.name,
+            "name": d.name,
+        }
+        for d in Division.objects.filter(class_teacher=user).select_related("school_class")
+    ]
+
+
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def login_view(request):
@@ -292,6 +309,17 @@ def login_view(request):
         )
     token, _ = Token.objects.get_or_create(user=user)
     role = get_user_role(user)
+    portal_mode = (request.data.get("portal") or "").strip().upper()
+    if portal_mode == "TEACHER" and role != UserProfile.ROLE_TEACHER:
+        return Response(
+            {"detail": "This Teacher Login URL is restricted to Class Teacher accounts."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    if portal_mode == "OFFICIAL" and role not in {UserProfile.ROLE_OFFICIAL, UserProfile.ROLE_REPORT_VIEWER}:
+        return Response(
+            {"detail": "This Official Login URL is restricted to Official / Report Viewer accounts."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
     AuditLog.objects.create(
         actor=user,
         actor_username=user.username,
@@ -309,6 +337,8 @@ def login_view(request):
                 "username": user.username,
                 "email": user.email,
                 "role": role,
+                "is_superuser": bool(user.is_superuser),
+                "assigned_divisions": _user_assigned_divisions(user),
             },
         }
     )
@@ -333,6 +363,8 @@ def me_view(request):
             "username": request.user.username,
             "email": request.user.email,
             "role": get_user_role(request.user),
+            "is_superuser": bool(request.user.is_superuser),
+            "assigned_divisions": _user_assigned_divisions(request.user),
         }
     )
 
@@ -1299,6 +1331,24 @@ def audit_logs_view(request):
     return Response(AuditLogSerializer(logs, many=True).data)
 
 
+def _assign_teacher_divisions(user, role: str, data: dict) -> None:
+    from students.models import Division
+
+    if role != UserProfile.ROLE_TEACHER:
+        Division.objects.filter(class_teacher=user).update(class_teacher=None)
+        return
+    if "assigned_division_ids" in data:
+        div_ids = data.get("assigned_division_ids") or []
+        Division.objects.filter(class_teacher=user).exclude(id__in=div_ids).update(class_teacher=None)
+        if div_ids:
+            Division.objects.filter(id__in=div_ids).update(class_teacher=user)
+    elif "assigned_class_id" in data:
+        cls_id = data.get("assigned_class_id")
+        Division.objects.filter(class_teacher=user).update(class_teacher=None)
+        if cls_id:
+            Division.objects.filter(school_class_id=cls_id).update(class_teacher=user)
+
+
 @api_view(["GET", "POST"])
 @permission_classes([IsAdminRole])
 def users_view(request):
@@ -1310,9 +1360,10 @@ def users_view(request):
     password = request.data.get("password") or ""
     email = (request.data.get("email") or "").strip()
     role = (request.data.get("role") or UserProfile.ROLE_REPORT_VIEWER).upper()
-    if not username or len(password) < 8:
+    min_pwd_len = 8 if role == UserProfile.ROLE_ADMIN else 4
+    if not username or len(password) < min_pwd_len:
         return Response(
-            {"detail": "Username and a password of at least 8 characters are required."},
+            {"detail": f"Username and a password of at least {min_pwd_len} characters are required."},
             status=status.HTTP_400_BAD_REQUEST,
         )
     if User.objects.filter(username=username).exists():
@@ -1323,6 +1374,10 @@ def users_view(request):
     allowed_roles = {
         UserProfile.ROLE_ADMIN,
         UserProfile.ROLE_PRINCIPAL,
+        UserProfile.ROLE_STOREKEEPER,
+        UserProfile.ROLE_ACCOUNTANT,
+        UserProfile.ROLE_TEACHER,
+        UserProfile.ROLE_OFFICIAL,
         UserProfile.ROLE_VIEWER,
         UserProfile.ROLE_REPORT_VIEWER,
     }
@@ -1336,6 +1391,7 @@ def users_view(request):
         is_staff=(role == UserProfile.ROLE_ADMIN),
     )
     UserProfile.objects.create(user=user, role=role)
+    _assign_teacher_divisions(user, role, request.data)
     cloud_sync = sync_user_account_to_supabase(user, role)
     _record_audit(
         request,
@@ -1383,6 +1439,10 @@ def user_detail_view(request, pk: int):
         if new_role in {
             UserProfile.ROLE_ADMIN,
             UserProfile.ROLE_PRINCIPAL,
+            UserProfile.ROLE_STOREKEEPER,
+            UserProfile.ROLE_ACCOUNTANT,
+            UserProfile.ROLE_TEACHER,
+            UserProfile.ROLE_OFFICIAL,
             UserProfile.ROLE_VIEWER,
             UserProfile.ROLE_REPORT_VIEWER,
         }:
@@ -1390,15 +1450,17 @@ def user_detail_view(request, pk: int):
             target.is_staff = new_role == UserProfile.ROLE_ADMIN
     if request.data.get("password"):
         pwd = str(request.data.get("password"))
-        if len(pwd) < 8:
+        min_len = 8 if profile.role == UserProfile.ROLE_ADMIN else 4
+        if len(pwd) < min_len:
             return Response(
-                {"detail": "Password must be at least 8 characters."},
+                {"detail": f"Password must be at least {min_len} characters."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         target.set_password(pwd)
 
     target.save()
     profile.save()
+    _assign_teacher_divisions(target, profile.role, request.data)
     sync_user_account_to_supabase(target, profile.role)
     _record_audit(
         request,
@@ -1505,6 +1567,19 @@ def sync_test_db_view(request):
 @permission_classes([IsAdminRole])
 def sync_test_supabase_view(request):
     return Response(test_supabase_connection())
+
+
+@api_view(["GET"])
+@permission_classes([IsAdminRole])
+def supabase_storage_view(request):
+    return Response(get_supabase_storage_status())
+
+
+@api_view(["POST"])
+@permission_classes([IsSuperAdmin])
+def sync_students_cloud_view(request):
+    res = sync_lightweight_students_to_supabase()
+    return Response(res)
 
 
 @api_view(["POST"])

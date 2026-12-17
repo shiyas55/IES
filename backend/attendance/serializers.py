@@ -398,10 +398,33 @@ class WhatsAppDeliveryLogSerializer(serializers.ModelSerializer):
 
 class UserAccountSerializer(serializers.ModelSerializer):
     role = serializers.CharField(source="profile.role", read_only=True, default="VIEWER")
+    assigned_divisions = serializers.SerializerMethodField()
 
     class Meta:
         model = User
-        fields = ["id", "username", "email", "is_active", "is_superuser", "role", "last_login"]
+        fields = [
+            "id",
+            "username",
+            "email",
+            "is_active",
+            "is_superuser",
+            "role",
+            "assigned_divisions",
+            "last_login",
+        ]
+
+    def get_assigned_divisions(self, obj):
+        from students.models import Division
+
+        return [
+            {
+                "id": str(d.id),
+                "class_id": str(d.school_class_id),
+                "class_name": d.school_class.name,
+                "name": d.name,
+            }
+            for d in Division.objects.filter(class_teacher=obj).select_related("school_class")
+        ]
 
 
 class AttendanceRuleVersionSerializer(serializers.ModelSerializer):

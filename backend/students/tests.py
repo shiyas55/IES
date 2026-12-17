@@ -1,0 +1,367 @@
+"""Tests for Central Student PostgreSQL Database, 41-Column CSV Import, Attendance, and RBAC."""
+
+from __future__ import annotations
+
+from datetime import date
+from unittest.mock import patch
+
+from django.contrib.auth.models import User
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from attendance.models import UserProfile, WhatsAppDeliveryLog
+from students.models import (
+    AcademicYear,
+    Division,
+    SchoolClass,
+    Student,
+    StudentAdditionalDetail,
+    StudentAttendance,
+    StudentEnrollment,
+    StudentGuardian,
+    StudentTransport,
+)
+from students.services.csv_import_service import (
+    EXPECTED_CSV_HEADERS,
+    commit_students_csv_import,
+    normalize_class_value,
+    parse_csv_date,
+    validate_and_prepare_students_csv,
+)
+
+
+class StudentCSVAndDatabaseTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = User.objects.create_superuser("stu_admin", "adm@ies.local", "StrongPass123!")
+        UserProfile.objects.create(user=self.admin, role=UserProfile.ROLE_ADMIN)
+
+        self.storekeeper = User.objects.create_user("stu_store", "st@ies.local", "StrongPass123!")
+        UserProfile.objects.create(user=self.storekeeper, role=UserProfile.ROLE_STOREKEEPER)
+
+        self.teacher = User.objects.create_user("stu_teacher", "t@ies.local", "StrongPass123!")
+        UserProfile.objects.create(user=self.teacher, role=UserProfile.ROLE_TEACHER)
+
+        self.official = User.objects.create_user("stu_official", "off@ies.local", "StrongPass123!")
+        UserProfile.objects.create(user=self.official, role=UserProfile.ROLE_OFFICIAL)
+
+    def test_class_normalization_and_date_parsing(self):
+        self.assertEqual(normalize_class_value("Std-LKG")[0], "LKG")
+        self.assertEqual(normalize_class_value("Std-UKG")[0], "UKG")
+        self.assertEqual(normalize_class_value("Std-I")[0], "Class 1")
+        self.assertEqual(normalize_class_value("Std-V")[0], "Class 5")
+        self.assertEqual(normalize_class_value("Std-X")[0], "Class 10")
+
+        d, err = parse_csv_date("09/May/2022")
+        self.assertIsNone(err)
+        self.assertEqual(d, date(2022, 5, 9))
+        d2, err2 = parse_csv_date("")
+        self.assertIsNone(d2)
+        self.assertIsNone(err2)
+
+    def test_41_column_csv_import_idempotent_and_no_fake_values(self):
+        header_line = ",".join(EXPECTED_CSV_HEADERS)
+        row1 = [
+            "1", "1025", "09/May/2022", "Std-I", "Muhammed Ameen", "Male", "Std-V", "A",
+            "15/Aug/2016", "Abdul Rahman", "Fathima", "9876543210", "", "Melattur House",
+            "English", "10 Years", "Melattur", "Yes", "Route 1", "Bus Stop A", "OBC", "12",
+            "Fifteenth August", "9876543210", "Business", "Abdul Rahman", "Business", "Father",
+            "", "Homemaker", "Malayalam", "Indian", "5", "Perinthalmanna", "Abdul Rahman",
+            "Business", "Father", "English", "IES LKG", "Islam", "General",
+        ]
+        # Row 2 has missing optional numbers & invalid admission no on row 3
+        row2 = [
+            "2", "1026", "10/Jun/2023", "Std-LKG", "Aisha Mariyam", "Female", "Std-LKG", "B",
+            "01/Jan/2020", "Hameed", "Suhara", "", "", "",
+            "English", "6 Years", "", "", "", "", "", "4",
+            "", "", "", "", "", "", "", "", "Malayalam", "Indian", "1", "", "", "", "", "English", "", "", "",
+        ]
+        row3_bad = [""] * 41
+        row3_bad[4] = "Missing AdmNo"
+
+        csv_bytes = "\n".join([
+            header_line,
+            ",".join(row1),
+            ",".join(row2),
+            ",".join(row3_bad),
+        ]).encode("utf-8")
+
+        preview = validate_and_prepare_students_csv(csv_bytes, academic_year_name="2026-27")
+        self.assertEqual(preview["total_rows"], 3)
+        self.assertEqual(preview["valid_count"], 2)
+        self.assertEqual(preview["error_count"], 1)
+        self.assertEqual(preview["missing_expected_headers"], [])
+
+        res1 = commit_students_csv_import(csv_bytes, "Dec 07 - students data - Data.csv", academic_year_name="2026-27")
+        self.assertEqual(res1["created_count"], 2)
+        self.assertEqual(res1["error_count"], 1)
+        self.assertEqual(Student.objects.count(), 2)
+
+        ameen = Student.objects.get(admission_number="1025")
+        self.assertEqual(ameen.current_class.name, "Class 5")
+        self.assertEqual(ameen.division.name, "A")
+        self.assertEqual(ameen.guardian.guardian_mobile_no, "9876543210")
+        self.assertEqual(ameen.whatsapp_number, "9876543210")
+        self.assertTrue(ameen.whatsapp_consent)
+        self.assertEqual(ameen.transport.bus_route, "Route 1")
+        self.assertEqual(ameen.additional_detail.caste, "OBC")
+
+        # Missing fields must remain empty (no fake values)
+        aisha = Student.objects.get(admission_number="1026")
+        self.assertEqual(aisha.current_class.name, "LKG")
+        self.assertEqual(aisha.guardian.guardian_mobile_no, "")
+        self.assertEqual(aisha.guardian.phone, "")
+        self.assertEqual(aisha.whatsapp_number, "")
+        self.assertFalse(aisha.whatsapp_consent)
+
+        # Repeated import updates existing without duplicates
+        res2 = commit_students_csv_import(csv_bytes, "Dec 07 - students data - Data.csv", academic_year_name="2026-27")
+        self.assertEqual(res2["created_count"], 0)
+        self.assertEqual(res2["updated_count"], 2)
+        self.assertEqual(Student.objects.count(), 2)
+
+    def test_permissions_quick_register_and_student_attendance_whatsapp(self):
+        cls5 = SchoolClass.objects.create(name="Class 5", code="Std-V", display_order=7)
+        div_a = Division.objects.create(school_class=cls5, name="A", class_teacher=self.teacher)
+        div_b = Division.objects.create(school_class=cls5, name="B")
+        AcademicYear.get_current()
+
+        # Storekeeper CANNOT quick-register or edit students (Super Admin ONLY)
+        self.client.force_authenticate(user=self.storekeeper)
+        reg_blocked = self.client.post(
+            "/api/students/quick-register/",
+            {"admission_number": "2001", "full_name": "Zaid Khan"},
+            format="json",
+        )
+        self.assertEqual(reg_blocked.status_code, 403)
+
+        # Super Admin registers student in Class 5 A and another in Class 5 B
+        self.client.force_authenticate(user=self.admin)
+        reg = self.client.post(
+            "/api/students/quick-register/",
+            {
+                "admission_number": "2001",
+                "full_name": "Zaid Khan",
+                "class_id": str(cls5.id),
+                "division_id": str(div_a.id),
+                "parent_name": "Salim Khan",
+                "mobile_number": "9847001122",
+                "whatsapp_number": "9847001122",
+                "whatsapp_consent": True,
+            },
+            format="json",
+        )
+        self.assertEqual(reg.status_code, 201)
+        stu_id = reg.json()["id"]
+
+        reg_b = self.client.post(
+            "/api/students/quick-register/",
+            {
+                "admission_number": "2002",
+                "full_name": "Other Class Student",
+                "class_id": str(cls5.id),
+                "division_id": str(div_b.id),
+            },
+            format="json",
+        )
+        self.assertEqual(reg_b.status_code, 201)
+        stu_b_id = reg_b.json()["id"]
+
+        # Duplicate admission number prevented
+        dup = self.client.post(
+            "/api/students/quick-register/",
+            {"admission_number": "2001", "full_name": "Dup"},
+            format="json",
+        )
+        self.assertEqual(dup.status_code, 409)
+
+        # Storekeeper can view student search, cannot see sensitive additional_detail or edit
+        self.client.force_authenticate(user=self.storekeeper)
+        det_store = self.client.get(f"/api/students/{stu_id}/").json()
+        self.assertIsNone(det_store["additional"])
+        self.assertEqual(
+            self.client.patch(f"/api/students/{stu_id}/", {"full_name": "Hacked"}, format="json").status_code,
+            403,
+        )
+
+        # Admin CAN see additional_detail
+        self.client.force_authenticate(user=self.admin)
+        det_admin = self.client.get(f"/api/students/{stu_id}/").json()
+        self.assertIsNotNone(det_admin["additional"])
+
+        # Class teacher sees ONLY their assigned class (Class 5 A) and NOT Class 5 B
+        self.client.force_authenticate(user=self.teacher)
+        t_list = self.client.get("/api/students/").json()["results"]
+        self.assertEqual([x["admission_number"] for x in t_list], ["2001"])
+        self.assertEqual(self.client.get(f"/api/students/{stu_b_id}/").status_code, 403)
+
+        # Official gets ONLY Teacher Attendance views, blocked from Students & Store
+        self.client.force_authenticate(user=self.official)
+        self.assertEqual(self.client.get("/api/attendance/").status_code, 200)
+        self.assertEqual(self.client.get("/api/students/").status_code, 403)
+        self.assertEqual(self.client.get("/api/store/sales/").status_code, 403)
+
+        # Class teacher marks ABSENT and queues WhatsApp message (preventing duplicate queue)
+        self.client.force_authenticate(user=self.teacher)
+        att_resp = self.client.post(
+            "/api/students/attendance/mark/",
+            {
+                "date": "2026-12-17",
+                "queue_absent_whatsapp": True,
+                "entries": [{"student_id": stu_id, "status": "ABSENT", "remarks": "Sick"}],
+            },
+            format="json",
+        )
+        self.assertEqual(att_resp.status_code, 200)
+        self.assertEqual(att_resp.json()["saved_count"], 1)
+        self.assertEqual(att_resp.json()["whatsapp_queued_count"], 1)
+        self.assertEqual(
+            WhatsAppDeliveryLog.objects.filter(message_type="STUDENT_ABSENT", status="QUEUED").count(),
+            1,
+        )
+
+        # Local-only student photo upload, folder config & teacher scoping
+        import tempfile
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.client.force_authenticate(user=self.admin)
+            cfg_resp = self.client.patch(
+                "/api/students/photo-config/",
+                {"folder_path": tmpdir},
+                format="json",
+            )
+            self.assertEqual(cfg_resp.status_code, 200)
+            self.assertTrue(cfg_resp.json()["available"])
+
+            img_file = SimpleUploadedFile("2001.png", b"\x89PNG\r\n\x1a\nfake", content_type="image/png")
+            up_resp = self.client.post(f"/api/students/{stu_id}/photo/", {"photo": img_file})
+            self.assertEqual(up_resp.status_code, 200)
+            self.assertTrue(up_resp.json()["has_photo"])
+
+            # Storekeeper cannot upload/modify photo folder
+            self.client.force_authenticate(user=self.storekeeper)
+            self.assertEqual(
+                self.client.patch("/api/students/photo-config/", {"folder_path": tmpdir}, format="json").status_code,
+                403,
+            )
+            img_file2 = SimpleUploadedFile("2001.png", b"\x89PNG\r\n\x1a\nfake", content_type="image/png")
+            self.assertEqual(self.client.post(f"/api/students/{stu_id}/photo/", {"photo": img_file2}).status_code, 403)
+
+            # Authenticated fetch via token works for admin & assigned teacher, blocked on Vercel
+            from rest_framework.authtoken.models import Token
+
+            t_tok, _ = Token.objects.get_or_create(user=self.teacher)
+            self.client.force_authenticate(user=None)
+            self.assertEqual(self.client.get(f"/api/students/{stu_id}/photo/?t={t_tok.key}").status_code, 200)
+            with patch.dict("os.environ", {"VERCEL": "1"}):
+                self.assertEqual(self.client.get(f"/api/students/{stu_id}/photo/?t={t_tok.key}").status_code, 404)
+
+    def test_portal_login_short_teacher_password_and_bulk_photo_folder_upload(self):
+        # 4-character password allowed for non-admin teacher/official user creation
+        self.client.force_authenticate(user=self.admin)
+        create_resp = self.client.post(
+            "/api/users/",
+            {"username": "tr_class1", "password": "1234", "role": UserProfile.ROLE_TEACHER},
+            format="json",
+        )
+        self.assertEqual(create_resp.status_code, 201)
+
+        # Admin / storekeeper cannot sign in via TEACHER or OFFICIAL portals
+        self.client.force_authenticate(user=None)
+        self.assertEqual(
+            self.client.post(
+                "/api/auth/login/",
+                {"username": "stu_store", "password": "StrongPass123!", "portal": "TEACHER"},
+                format="json",
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/auth/login/",
+                {"username": "stu_teacher", "password": "StrongPass123!", "portal": "OFFICIAL"},
+                format="json",
+            ).status_code,
+            403,
+        )
+
+        # Teacher portal allows TEACHER (with 4-char password too), Official portal allows OFFICIAL
+        tr_login = self.client.post(
+            "/api/auth/login/",
+            {"username": "tr_class1", "password": "1234", "portal": "TEACHER"},
+            format="json",
+        )
+        self.assertEqual(tr_login.status_code, 200)
+        self.assertEqual(tr_login.json()["user"]["role"], UserProfile.ROLE_TEACHER)
+
+        off_login = self.client.post(
+            "/api/auth/login/",
+            {"username": "stu_official", "password": "StrongPass123!", "portal": "OFFICIAL"},
+            format="json",
+        )
+        self.assertEqual(off_login.status_code, 200)
+        self.assertEqual(off_login.json()["user"]["role"], UserProfile.ROLE_OFFICIAL)
+
+        # Bulk folder upload matches student admission number
+        ay = AcademicYear.objects.create(name="2026-27", is_current=True)
+        cls5 = SchoolClass.objects.create(name="Class 5", display_order=5)
+        div_a = Division.objects.create(school_class=cls5, name="A")
+        stu = Student.objects.create(
+            admission_number="KG1837",
+            full_name="Eshal OP",
+            current_class=cls5,
+            division=div_a,
+            academic_year=ay,
+        )
+
+        import tempfile
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.client.force_authenticate(user=self.admin)
+            self.assertEqual(
+                self.client.patch("/api/students/photo-config/", {"folder_path": tmpdir}, format="json").status_code,
+                200,
+            )
+            f1 = SimpleUploadedFile("KG1837.jpg", b"\xff\xd8\xff\xe0fakejpg", content_type="image/jpeg")
+            f2 = SimpleUploadedFile("UNKNOWN99.png", b"\x89PNGfake", content_type="image/png")
+            bulk_resp = self.client.post(
+                "/api/students/photo-config/upload-folder/",
+                {"photos": [f1, f2]},
+            )
+            self.assertEqual(bulk_resp.status_code, 200)
+            body = bulk_resp.json()
+            self.assertEqual(body["saved_files"], 1)
+            self.assertEqual(body["matched_students"], 1)
+            stu.refresh_from_db()
+            self.assertEqual(stu.photo_filename, "KG1837.jpg")
+
+            # Also test matching by Student Name in local folder scan & bulk upload
+            stu2 = Student.objects.create(
+                admission_number="KG1838",
+                full_name="Aibin Ahmed",
+                current_class=cls5,
+                division=div_a,
+                academic_year=ay,
+            )
+            f3 = SimpleUploadedFile("Aibin Ahmed.png", b"\x89PNGfakename", content_type="image/png")
+            name_resp = self.client.post(
+                "/api/students/photo-config/upload-folder/",
+                {"photos": [f3]},
+            )
+            self.assertEqual(name_resp.status_code, 200)
+            self.assertEqual(name_resp.json()["matched_students"], 1)
+            stu2.refresh_from_db()
+            self.assertEqual(stu2.photo_filename, "KG1838.png")
+
+            # Direct local folder scan by Student Name (e.g. "01. Eshal OP.jpg")
+            import os
+            with open(os.path.join(tmpdir, "01. Eshal OP.jpg"), "wb") as fp:
+                fp.write(b"\xff\xd8\xff\xe0jpg")
+            scan_resp = self.client.post("/api/students/photo-config/scan/", {"folder_path": tmpdir}, format="json")
+            self.assertEqual(scan_resp.status_code, 200)
+            self.assertGreaterEqual(scan_resp.json()["matched_students"], 1)
+            stu.refresh_from_db()
+            self.assertEqual(stu.photo_filename, "01. Eshal OP.jpg")
+

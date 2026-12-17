@@ -41,6 +41,7 @@ export default function SyncMonitorPage({ userRole = "VIEWER", refreshKey = 0, o
   const [actionResult, setActionResult] = useState("");
   const [reconcileStart, setReconcileStart] = useState("");
   const [reconcileEnd, setReconcileEnd] = useState("");
+  const [storageInfo, setStorageInfo] = useState(null);
 
   const loadMonitor = () => {
     setLoading(true);
@@ -49,6 +50,9 @@ export default function SyncMonitorPage({ userRole = "VIEWER", refreshKey = 0, o
       .then(setData)
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
+    if (userRole === "ADMIN") {
+      apiRequest("/sync/supabase-storage/").then(setStorageInfo).catch(() => {});
+    }
   };
 
   useEffect(() => {
@@ -110,6 +114,29 @@ export default function SyncMonitorPage({ userRole = "VIEWER", refreshKey = 0, o
       )}
 
       {/* Health Status Cards (Metrics 1-5) */}
+      {storageInfo && (
+        <div className="bg-white rounded-sm border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div>
+            <div className="font-bold text-slate-900">
+              Supabase Storage Guard (500 MB Cloud Limit · Full 41-Col CSV Kept on Local Wi-Fi)
+            </div>
+            <div className="text-slate-600 mt-0.5">
+              {storageInfo.configured
+                ? `Used: ${storageInfo.used_mb} MB / ${storageInfo.limit_mb} MB (${storageInfo.percent_used}%)`
+                : storageInfo.message}
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={Boolean(busyAction)}
+            onClick={() => runAction("Lightweight Student Sync", "/sync/students-cloud/")}
+            className="px-3 py-1.5 bg-slate-900 text-white font-semibold rounded-sm"
+          >
+            Sync Lightweight Students (Name + Reg No + Class)
+          </button>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-2">
           <div className="flex items-center justify-between text-slate-500 text-xs font-semibold">

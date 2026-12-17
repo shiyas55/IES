@@ -11,10 +11,17 @@ export default function SettingsPage({ userRole }) {
   const [ruleVersions, setRuleVersions] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
   const [users, setUsers] = useState([]);
+  const [studentClasses, setStudentClasses] = useState([]);
 
   const [holidayForm, setHolidayForm] = useState({ holiday_date: "", name: "", holiday_type: "Public Holiday" });
   const [leaveForm, setLeaveForm] = useState({ employee: "", leave_date: "", leave_type: "CL", reason: "" });
-  const [userForm, setUserForm] = useState({ username: "", email: "", password: "", role: "REPORT_VIEWER" });
+  const [userForm, setUserForm] = useState({
+    username: "",
+    email: "",
+    password: "",
+    role: "OFFICIAL",
+    assigned_division_id: "",
+  });
   const [ruleForm, setRuleForm] = useState({
     name: "",
     department: "",
@@ -48,6 +55,7 @@ export default function SettingsPage({ userRole }) {
     if (userRole === "ADMIN") {
       apiRequest("/audit-logs/").then(setAuditLogs).catch(() => {});
       apiRequest("/users/").then(setUsers).catch(() => {});
+      apiRequest("/students/classes/").then(setStudentClasses).catch(() => {});
     }
   };
 
@@ -104,11 +112,20 @@ export default function SettingsPage({ userRole }) {
   const createUser = async (e) => {
     e.preventDefault();
     try {
-      const created = await apiRequest("/users/", { method: "POST", body: JSON.stringify(userForm) });
-      setUserForm({ username: "", email: "", password: "", role: "REPORT_VIEWER" });
+      const payload = {
+        username: userForm.username,
+        email: userForm.email,
+        password: userForm.password,
+        role: userForm.role,
+      };
+      if (userForm.role === "TEACHER" && userForm.assigned_division_id) {
+        payload.assigned_division_ids = [userForm.assigned_division_id];
+      }
+      const created = await apiRequest("/users/", { method: "POST", body: JSON.stringify(payload) });
+      setUserForm({ username: "", email: "", password: "", role: "OFFICIAL", assigned_division_id: "" });
       setBanner(
         created.cloud_synced
-          ? `Created user '${created.username}' (${created.role}) and synced to cloud.`
+          ? `Created user '${created.username}' (${created.role}) and synced to Supabase.`
           : `Created user '${created.username}' (${created.role}).`
       );
       loadAll();
@@ -845,16 +862,37 @@ export default function SettingsPage({ userRole }) {
                 onChange={(e) => setUserForm({ ...userForm, role: e.target.value })}
                 className="px-2.5 py-1.5 rounded border border-slate-300"
               >
+                <option value="OFFICIAL">Official (Teacher Attendance Views Only)</option>
                 <option value="REPORT_VIEWER">Report Viewer (Reports & Download Only)</option>
+                <option value="STOREKEEPER">Storekeeper (POS Billing & View Only)</option>
+                <option value="ACCOUNTANT">Accountant (Payments & Store Reports)</option>
+                <option value="TEACHER">Class Teacher (Own Class Students & Class Bill)</option>
                 <option value="PRINCIPAL">Principal (View All + Reports)</option>
                 <option value="VIEWER">Staff Viewer (Read-only All)</option>
                 <option value="ADMIN">Administrator (Full Access)</option>
               </select>
+              {userForm.role === "TEACHER" && (
+                <select
+                  required
+                  value={userForm.assigned_division_id}
+                  onChange={(e) => setUserForm({ ...userForm, assigned_division_id: e.target.value })}
+                  className="col-span-2 px-2.5 py-1.5 rounded border border-blue-300 bg-blue-50"
+                >
+                  <option value="">Select Teacher Assigned Class & Division *</option>
+                  {studentClasses.flatMap((c) =>
+                    (c.divisions || []).map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {c.name} - {d.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+              )}
               <input
                 type="password"
                 required
-                minLength={8}
-                placeholder="Password (min 8 chars)"
+                minLength={userForm.role === "ADMIN" ? 8 : 4}
+                placeholder={userForm.role === "ADMIN" ? "Password (min 8 chars)" : "Passcode / Password (min 4 chars)"}
                 value={userForm.password}
                 onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
                 className="px-2.5 py-1.5 rounded border border-slate-300"
@@ -863,17 +901,36 @@ export default function SettingsPage({ userRole }) {
                 Create User
               </button>
             </form>
-            <p className="text-[11px] text-slate-500">
-              <b>Report Viewer</b> users only see Attendance Reports and PDF/Excel/CSV Downloads (no Settings or other tabs).
-            </p>
+            <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-sm text-xs space-y-1">
+              <div className="font-semibold text-slate-800">Direct Role Login URLs (Shareable Links):</div>
+              <div className="flex flex-wrap gap-3 text-slate-700">
+                <span>
+                  Teacher Login:{" "}
+                  <code className="bg-white border border-slate-200 px-1.5 py-0.5 select-all">
+                    {typeof window !== "undefined" ? `${window.location.origin}/teacher-login` : "/teacher-login"}
+                  </code>
+                </span>
+                <span>
+                  Official Login:{" "}
+                  <code className="bg-white border border-slate-200 px-1.5 py-0.5 select-all">
+                    {typeof window !== "undefined" ? `${window.location.origin}/official-login` : "/official-login"}
+                  </code>
+                </span>
+              </div>
+            </div>
             <div className="divide-y divide-slate-100 text-xs">
               {users.map((u) => (
                 <div key={u.id} className="py-2 flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <span className="font-semibold text-slate-800">{u.username}</span>{" "}
                     <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
-                      {u.role === "REPORT_VIEWER" ? "Reports Only" : u.role}
+                      {u.is_superuser ? "SUPER ADMIN" : u.role === "REPORT_VIEWER" ? "Reports Only" : u.role}
                     </span>
+                    {u.assigned_divisions?.length > 0 && (
+                      <span className="ml-1 text-[11px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 font-medium">
+                        {u.assigned_divisions.map((d) => `${d.class_name} ${d.name}`).join(", ")}
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <span className={u.is_active ? "text-emerald-700 font-medium" : "text-slate-400"}>

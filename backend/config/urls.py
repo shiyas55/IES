@@ -10,7 +10,9 @@ from django.views.static import serve
 def spa_index(request):
     index_file = settings.FRONTEND_DIST_DIR / "index.html"
     if index_file.exists():
-        return HttpResponse(index_file.read_text(encoding="utf-8"), content_type="text/html")
+        resp = HttpResponse(index_file.read_text(encoding="utf-8"), content_type="text/html")
+        resp["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        return resp
     return HttpResponse(
         "<h2>Irshad English School Attendance API is running.</h2>"
         "<p>Frontend build not found at frontend/dist/index.html. "
@@ -21,6 +23,8 @@ def spa_index(request):
 
 urlpatterns = [
     path("django-admin/", admin.site.urls),
+    path("api/students/", include("students.urls")),
+    path("api/store/", include("store.urls")),
     path("api/", include("attendance.urls")),
 ]
 

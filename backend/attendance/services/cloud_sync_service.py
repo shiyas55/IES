@@ -1001,10 +1001,160 @@ def sync_user_account_to_supabase(user, role: str) -> dict:
                 user=remote_user,
                 defaults={"role": role},
             )
+            # Also sync TEACHER class/division assignments cleanly
+            from students.models import AcademicYear, Division, SchoolClass
+
+            local_divs = list(
+                Division.objects.filter(class_teacher=user).select_related("school_class")
+            )
+            Division.objects.using(alias).filter(class_teacher=remote_user).update(
+                class_teacher=None
+            )
+            for ld in local_divs:
+                rc, _ = SchoolClass.objects.using(alias).get_or_create(
+                    name=ld.school_class.name,
+                    defaults={
+                        "code": ld.school_class.code,
+                        "display_order": ld.school_class.display_order,
+                        "is_active": ld.school_class.is_active,
+                    },
+                )
+                rdiv, _ = Division.objects.using(alias).get_or_create(
+                    school_class=rc,
+                    name=ld.name,
+                    defaults={"is_active": ld.is_active},
+                )
+                rdiv.class_teacher = remote_user
+                rdiv.save(using=alias, update_fields=["class_teacher"])
         return {"ok": True, "username": user.username, "role": role}
     except Exception as exc:
         logger.warning("Failed to mirror user '%s' to Supabase: %s", user.username, exc)
         return {"ok": False, "error": str(exc)}
+
+
+def sync_lightweight_students_to_supabase() -> dict:
+    """Sync ONLY lightweight core student fields (Name, Reg/Admission No, Class, Division, Roll No)
+    to Supabase so Supabase stays well under its 500 MB storage cap while full 41-col CSV data stays local."""
+    if not is_supabase_target_available():
+        return {"ok": True, "skipped": True, "message": "Running directly on primary database."}
+    from students.models import AcademicYear, Division, SchoolClass, Student
+
+    alias = "supabase"
+    try:
+        with transaction.atomic(using=alias):
+            year_map = {}
+            for ay in AcademicYear.objects.all():
+                remote_ay, _ = AcademicYear.objects.using(alias).update_or_create(
+                    name=ay.name,
+                    defaults={
+                        "start_date": ay.start_date,
+                        "end_date": ay.end_date,
+                        "is_current": ay.is_current,
+                        "is_active": ay.is_active,
+                    },
+                )
+                year_map[str(ay.id)] = remote_ay
+
+            cls_map = {}
+            for sc in SchoolClass.objects.all():
+                remote_sc, _ = SchoolClass.objects.using(alias).update_or_create(
+                    name=sc.name,
+                    defaults={
+                        "code": sc.code,
+                        "display_order": sc.display_order,
+                        "is_active": sc.is_active,
+                    },
+                )
+                cls_map[str(sc.id)] = remote_sc
+
+            div_map = {}
+            for dv in Division.objects.select_related("school_class", "class_teacher").all():
+                remote_sc = cls_map.get(str(dv.school_class_id))
+                remote_teacher = None
+                if dv.class_teacher_id:
+                    from django.contrib.auth import get_user_model
+                    remote_teacher = (
+                        get_user_model()
+                        .objects.using(alias)
+                        .filter(username=dv.class_teacher.username)
+                        .first()
+                    )
+                remote_dv, _ = Division.objects.using(alias).update_or_create(
+                    school_class=remote_sc,
+                    name=dv.name,
+                    defaults={
+                        "class_teacher": remote_teacher,
+                        "is_active": dv.is_active,
+                    },
+                )
+                div_map[str(dv.id)] = remote_dv
+
+            synced_students = 0
+            for stu in Student.objects.all():
+                Student.objects.using(alias).update_or_create(
+                    admission_number=stu.admission_number,
+                    defaults={
+                        "full_name": stu.full_name,
+                        "current_class": cls_map.get(str(stu.current_class_id)) if stu.current_class_id else None,
+                        "division": div_map.get(str(stu.division_id)) if stu.division_id else None,
+                        "roll_number": stu.roll_number,
+                        "academic_year": year_map.get(str(stu.academic_year_id)) if stu.academic_year_id else None,
+                        "status": stu.status,
+                        "whatsapp_number": stu.whatsapp_number,
+                        "whatsapp_consent": stu.whatsapp_consent,
+                    },
+                )
+                synced_students += 1
+        return {
+            "ok": True,
+            "synced_students": synced_students,
+            "mode": "LIGHTWEIGHT_500MB_SAFE",
+        }
+    except Exception as exc:
+        logger.warning("Lightweight student cloud sync failed: %s", exc)
+        return {"ok": False, "error": str(exc)}
+
+
+def get_supabase_storage_status() -> dict:
+    """Measure Supabase PostgreSQL database size vs 500 MB free-tier storage limit."""
+    alias = "supabase" if "supabase" in connections.databases else "default"
+    engine = connections.databases.get(alias, {}).get("ENGINE", "")
+    if "postgresql" not in engine:
+        return {
+            "ok": True,
+            "configured": False,
+            "limit_mb": 500.0,
+            "used_mb": 0.0,
+            "percent_used": 0.0,
+            "message": "Local database mode (full 41-column data stored locally).",
+        }
+    try:
+        with connections[alias].cursor() as cur:
+            cur.execute("SELECT pg_database_size(current_database())")
+            total_bytes = int(cur.fetchone()[0] or 0)
+            cur.execute(
+                """
+                SELECT relname, pg_total_relation_size(relid)
+                FROM pg_catalog.pg_statio_user_tables
+                ORDER BY pg_total_relation_size(relid) DESC
+                LIMIT 10
+                """
+            )
+            top_tables = [
+                {"table": row[0], "mb": round(int(row[1] or 0) / (1024 * 1024), 3)}
+                for row in cur.fetchall()
+            ]
+        used_mb = round(total_bytes / (1024 * 1024), 2)
+        return {
+            "ok": True,
+            "configured": True,
+            "limit_mb": 500.0,
+            "used_mb": used_mb,
+            "percent_used": round((used_mb / 500.0) * 100.0, 2),
+            "top_tables": top_tables,
+        }
+    except Exception as exc:
+        return {"ok": False, "configured": True, "limit_mb": 500.0, "error": str(exc)}
 
 
 def delete_user_account_from_supabase(username: str) -> dict:

@@ -1,4 +1,4 @@
-const CACHE_NAME = "ies-attendance-v4";
+const CACHE_NAME = "ies-erp-v5";
 
 self.addEventListener("install", () => {
   self.skipWaiting();
@@ -6,11 +6,13 @@ self.addEventListener("install", () => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      )
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener("fetch", (event) => {
@@ -18,7 +20,6 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
 
-  // Never serve stale attendance/sync/auth API responses from cache
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/django-admin/")) {
     return;
   }
@@ -30,7 +31,7 @@ self.addEventListener("fetch", (event) => {
           response &&
           response.status === 200 &&
           url.origin === self.location.origin &&
-          url.pathname.startsWith("/assets/")
+          (url.pathname.startsWith("/assets/") || url.pathname.startsWith("/icons/"))
         ) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));

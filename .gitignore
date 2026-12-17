@@ -11,6 +11,7 @@ whatsapp-bridge/auth_info/
 __pycache__/
 *.pyc
 backups/
+student_photos/
 *.pid
 *.mdb
 *.ldb
