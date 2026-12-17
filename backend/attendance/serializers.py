@@ -149,6 +149,7 @@ class RawPunchLogSerializer(serializers.ModelSerializer):
 class AttendanceRecordSerializer(serializers.ModelSerializer):
     employee_code = serializers.CharField(source="employee.employee_code", read_only=True)
     employee_name = serializers.CharField(source="employee.full_name", read_only=True)
+    employee_phone = serializers.CharField(source="employee.phone_number", read_only=True, default="")
     department_name = serializers.CharField(source="department.name", read_only=True)
     overridden_by_username = serializers.CharField(
         source="overridden_by.username", read_only=True, default=""
@@ -161,6 +162,7 @@ class AttendanceRecordSerializer(serializers.ModelSerializer):
             "employee",
             "employee_code",
             "employee_name",
+            "employee_phone",
             "attendance_date",
             "department",
             "department_name",
@@ -280,6 +282,7 @@ class LeaveRecordSerializer(serializers.ModelSerializer):
             "employee",
             "employee_code",
             "employee_name",
+            "employee_phone",
             "department_name",
             "leave_date",
             "leave_type",

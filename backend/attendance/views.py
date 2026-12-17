@@ -1162,9 +1162,13 @@ def whatsapp_send_absent_alerts_view(request):
         request.data.get("date"),
         fallback=latest.attendance_date if latest else timezone.localdate(),
     )
+    emp_id = request.data.get("employee_id")
+    dept_id = request.data.get("department_id")
     logs = send_absent_teacher_alerts(
         target_date,
         force_manual=(getattr(cfg, "provider", "CLOUD_API") == "QR_BRIDGE"),
+        employee_id=int(emp_id) if emp_id else None,
+        department_id=int(dept_id) if dept_id else None,
     )
     _record_audit(
         request,
@@ -1185,9 +1189,13 @@ def whatsapp_send_late_alerts_view(request):
         request.data.get("date"),
         fallback=latest.attendance_date if latest else timezone.localdate(),
     )
+    emp_id = request.data.get("employee_id")
+    dept_id = request.data.get("department_id")
     logs = send_late_teacher_alerts(
         target_date,
         force_manual=(getattr(cfg, "provider", "CLOUD_API") == "QR_BRIDGE"),
+        employee_id=int(emp_id) if emp_id else None,
+        department_id=int(dept_id) if dept_id else None,
     )
     _record_audit(
         request,

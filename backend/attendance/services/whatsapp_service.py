@@ -640,19 +640,26 @@ def send_teacher_daily_reports(target_date: date, force_manual: bool = False) ->
     return logs
 
 
-def send_absent_teacher_alerts(target_date: date, force_manual: bool = False) -> list[WhatsAppDeliveryLog]:
+def send_absent_teacher_alerts(
+    target_date: date,
+    force_manual: bool = False,
+    employee_id: int | None = None,
+    department_id: int | None = None,
+) -> list[WhatsAppDeliveryLog]:
     """Send an individual WhatsApp alert to each teacher marked Absent (A) on `target_date`."""
     already = set() if force_manual else _already_sent_phones(target_date, "ABSENT_ALERT")
-    absent_recs = list(
-        AttendanceRecord.objects.filter(
-            attendance_date=target_date,
-            status_code=AttendanceRecord.STATUS_ABSENT,
-            employee__is_active=True,
-        )
-        .exclude(employee__phone_number="")
-        .select_related("employee")
-        .order_by("employee__full_name")
+    qs = AttendanceRecord.objects.filter(
+        attendance_date=target_date,
+        status_code=AttendanceRecord.STATUS_ABSENT,
+        employee__is_active=True,
     )
+    if employee_id:
+        qs = qs.filter(employee_id=employee_id)
+    else:
+        qs = qs.exclude(employee__phone_number="")
+    if department_id:
+        qs = qs.filter(department_id=department_id)
+    absent_recs = list(qs.select_related("employee").order_by("employee__full_name"))
     date_label = target_date.strftime("%d-%b-%Y (%a)")
     logs: list[WhatsAppDeliveryLog] = []
     for rec in absent_recs:
@@ -680,19 +687,26 @@ def send_absent_teacher_alerts(target_date: date, force_manual: bool = False) ->
     return logs
 
 
-def send_late_teacher_alerts(target_date: date, force_manual: bool = False) -> list[WhatsAppDeliveryLog]:
+def send_late_teacher_alerts(
+    target_date: date,
+    force_manual: bool = False,
+    employee_id: int | None = None,
+    department_id: int | None = None,
+) -> list[WhatsAppDeliveryLog]:
     """Send an individual WhatsApp alert to each teacher marked Late (>08:30) on `target_date`."""
     already = set() if force_manual else _already_sent_phones(target_date, "LATE_ALERT")
-    late_recs = list(
-        AttendanceRecord.objects.filter(
-            attendance_date=target_date,
-            is_late=True,
-            employee__is_active=True,
-        )
-        .exclude(employee__phone_number="")
-        .select_related("employee")
-        .order_by("actual_in", "employee__full_name")
+    qs = AttendanceRecord.objects.filter(
+        attendance_date=target_date,
+        is_late=True,
+        employee__is_active=True,
     )
+    if employee_id:
+        qs = qs.filter(employee_id=employee_id)
+    else:
+        qs = qs.exclude(employee__phone_number="")
+    if department_id:
+        qs = qs.filter(department_id=department_id)
+    late_recs = list(qs.select_related("employee").order_by("actual_in", "employee__full_name"))
     date_label = target_date.strftime("%d-%b-%Y (%a)")
     logs: list[WhatsAppDeliveryLog] = []
     for rec in late_recs:
