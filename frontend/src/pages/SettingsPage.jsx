@@ -22,6 +22,8 @@ export default function SettingsPage({ userRole }) {
     role: "OFFICIAL",
     assigned_division_id: "",
   });
+  const [showQuickClass, setShowQuickClass] = useState(false);
+  const [quickClassForm, setQuickClassForm] = useState({ class_name: "", division_name: "A" });
   const [ruleForm, setRuleForm] = useState({
     name: "",
     department: "",
@@ -151,6 +153,43 @@ export default function SettingsPage({ userRole }) {
     try {
       await apiRequest(`/users/${u.id}/`, { method: "DELETE" });
       loadAll();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const updateTeacherDivision = async (u, divisionId) => {
+    try {
+      await apiRequest(`/users/${u.id}/`, {
+        method: "PATCH",
+        body: JSON.stringify({ assigned_division_ids: divisionId ? [divisionId] : [] }),
+      });
+      setBanner(`Updated assigned class for teacher '${u.username}'.`);
+      loadAll();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const addQuickClassDivision = async () => {
+    if (!quickClassForm.class_name.trim()) return;
+    try {
+      const res = await apiRequest("/students/classes/create/", {
+        method: "POST",
+        body: JSON.stringify({
+          kind: "CLASS_DIVISION",
+          class_name: quickClassForm.class_name.trim(),
+          division_name: (quickClassForm.division_name || "A").trim(),
+        }),
+      });
+      const updatedClasses = await apiRequest("/students/classes/");
+      setStudentClasses(updatedClasses || []);
+      if (res?.division?.id) {
+        setUserForm((prev) => ({ ...prev, assigned_division_id: res.division.id }));
+      }
+      setQuickClassForm({ class_name: "", division_name: "A" });
+      setShowQuickClass(false);
+      setBanner(`Added class ${res?.class?.name || ""} ${res?.division?.name || ""}.`);
     } catch (err) {
       alert(err.message);
     }
@@ -866,27 +905,69 @@ export default function SettingsPage({ userRole }) {
                 <option value="REPORT_VIEWER">Report Viewer (Reports & Download Only)</option>
                 <option value="STOREKEEPER">Storekeeper (POS Billing & View Only)</option>
                 <option value="ACCOUNTANT">Accountant (Payments & Store Reports)</option>
-                <option value="TEACHER">Class Teacher (Own Class Students & Class Bill)</option>
+                <option value="TEACHER">Class Teacher (Mobile Attendance Only — Own Class)</option>
                 <option value="PRINCIPAL">Principal (View All + Reports)</option>
                 <option value="VIEWER">Staff Viewer (Read-only All)</option>
                 <option value="ADMIN">Administrator (Full Access)</option>
               </select>
               {userForm.role === "TEACHER" && (
-                <select
-                  required
-                  value={userForm.assigned_division_id}
-                  onChange={(e) => setUserForm({ ...userForm, assigned_division_id: e.target.value })}
-                  className="col-span-2 px-2.5 py-1.5 rounded border border-blue-300 bg-blue-50"
-                >
-                  <option value="">Select Teacher Assigned Class & Division *</option>
-                  {studentClasses.flatMap((c) =>
-                    (c.divisions || []).map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {c.name} - {d.name}
+                <div className="col-span-2 space-y-1.5">
+                  <div className="flex gap-1.5 items-center">
+                    <select
+                      required
+                      value={userForm.assigned_division_id}
+                      onChange={(e) => setUserForm({ ...userForm, assigned_division_id: e.target.value })}
+                      className="flex-1 px-2.5 py-1.5 rounded border border-blue-300 bg-blue-50 font-medium"
+                    >
+                      <option value="">
+                        {studentClasses.some((c) => (c.divisions || []).length > 0)
+                          ? "Select Teacher Assigned Class & Division *"
+                          : "No Classes Added Yet — Click '+ Add Class'"}
                       </option>
-                    ))
+                      {studentClasses.flatMap((c) =>
+                        (c.divisions || []).map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {c.name} - {d.name}
+                            {d.class_teacher_username ? ` (Current: ${d.class_teacher_username})` : ""}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickClass((v) => !v)}
+                      className="px-2.5 py-1.5 rounded border border-blue-300 bg-white text-blue-800 font-semibold whitespace-nowrap hover:bg-blue-50"
+                    >
+                      + Add Class
+                    </button>
+                  </div>
+
+                  {(showQuickClass || !studentClasses.some((c) => (c.divisions || []).length > 0)) && (
+                    <div className="flex flex-wrap gap-1.5 p-2 rounded border border-slate-200 bg-slate-50">
+                      <input
+                        type="text"
+                        placeholder="Class (e.g. LKG, Class 1)"
+                        value={quickClassForm.class_name}
+                        onChange={(e) => setQuickClassForm({ ...quickClassForm, class_name: e.target.value })}
+                        className="flex-1 min-w-[120px] px-2 py-1 rounded border border-slate-300 bg-white"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Div (e.g. A)"
+                        value={quickClassForm.division_name}
+                        onChange={(e) => setQuickClassForm({ ...quickClassForm, division_name: e.target.value })}
+                        className="w-20 px-2 py-1 rounded border border-slate-300 bg-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={addQuickClassDivision}
+                        className="px-2.5 py-1 rounded bg-blue-700 text-white font-semibold"
+                      >
+                        Save Class
+                      </button>
+                    </div>
                   )}
-                </select>
+                </div>
               )}
               <input
                 type="password"
@@ -933,6 +1014,23 @@ export default function SettingsPage({ userRole }) {
                     )}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
+                    {!u.is_superuser && u.role === "TEACHER" && studentClasses.some((c) => (c.divisions || []).length > 0) && (
+                      <select
+                        value={u.assigned_divisions?.[0]?.id || ""}
+                        onChange={(e) => updateTeacherDivision(u, e.target.value)}
+                        className="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 text-[11px] font-medium text-blue-900"
+                        title="Change assigned class & division"
+                      >
+                        <option value="">Assign Class...</option>
+                        {studentClasses.flatMap((c) =>
+                          (c.divisions || []).map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {c.name} {d.name}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    )}
                     <span className={u.is_active ? "text-emerald-700 font-medium" : "text-slate-400"}>
                       {u.is_active ? "Active" : "Disabled"}
                     </span>

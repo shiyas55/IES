@@ -60,6 +60,7 @@ from students.serializers import (
 from students.services.csv_import_service import (
     commit_students_csv_import,
     export_students_csv_bytes,
+    normalize_class_value,
     validate_and_prepare_students_csv,
 )
 
@@ -124,6 +125,24 @@ def classes_and_divisions_view(request):
 @permission_classes([IsStudentAdmin])
 def create_class_or_division_view(request):
     kind = (request.data.get("kind") or "CLASS").upper()
+    if kind == "CLASS_DIVISION":
+        raw_cls = (request.data.get("class_name") or "").strip()
+        div_name = (request.data.get("division_name") or "A").strip() or "A"
+        if not raw_cls:
+            return Response({"detail": "Class name is required."}, status=400)
+        norm_name, norm_code, order = normalize_class_value(raw_cls)
+        cls_obj, _ = SchoolClass.objects.get_or_create(
+            name=norm_name or raw_cls,
+            defaults={"code": norm_code or raw_cls, "display_order": order},
+        )
+        div_obj, _ = Division.objects.get_or_create(school_class=cls_obj, name=div_name.upper())
+        return Response(
+            {
+                "class": SchoolClassSerializer(cls_obj).data,
+                "division": DivisionSerializer(div_obj).data,
+            },
+            status=201,
+        )
     if kind == "DIVISION":
         ser = DivisionSerializer(data=request.data)
         ser.is_valid(raise_exception=True)

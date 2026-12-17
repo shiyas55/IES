@@ -527,4 +527,23 @@ class GJSchoolStudentSyncTests(TestCase):
         self.assertEqual(leave_resp.status_code, 200)
         self.assertEqual(leave_resp.json()["saved_count"], 0)
 
+        # Admin creates combined Class + Division and reassigns teacher class via /api/users/<id>/
+        self.client.force_authenticate(user=self.admin)
+        cd_resp = self.client.post(
+            "/api/students/classes/create/",
+            {"kind": "CLASS_DIVISION", "class_name": "Std-II", "division_name": "A"},
+            format="json",
+        )
+        self.assertEqual(cd_resp.status_code, 201)
+        new_div_id = cd_resp.json()["division"]["id"]
+        self.assertEqual(cd_resp.json()["class"]["name"], "Class 2")
+
+        patch_resp = self.client.patch(
+            f"/api/users/{self.teacher.id}/",
+            {"assigned_division_ids": [new_div_id]},
+            format="json",
+        )
+        self.assertEqual(patch_resp.status_code, 200)
+        self.assertEqual([d["id"] for d in patch_resp.json()["assigned_divisions"]], [new_div_id])
+
 
