@@ -237,18 +237,21 @@ def compose_weekly_attendance_message(week_end_date: date) -> tuple[str, dict[st
 
 
 def compose_teacher_weekly_message(employee: Employee, week_start: date, week_end: date) -> str:
-    """Build an individual teacher's weekly attendance message."""
+    """Build an individual teacher's full weekly attendance report message."""
     recs = list(
         AttendanceRecord.objects.filter(
             employee=employee,
             attendance_date__gte=week_start,
             attendance_date__lte=week_end,
-        ).order_by("attendance_date")
+        )
+        .select_related("department")
+        .order_by("attendance_date")
     )
     present = sum(1 for r in recs if r.status_code in {"P", "WOP"})
     absent = sum(1 for r in recs if r.status_code == "A")
     half = sum(1 for r in recs if r.status_code in {"½P", "½P(WO)"})
     late = sum(1 for r in recs if r.is_late)
+    early = sum(1 for r in recs if r.is_early_departure)
     work_mins = sum(r.work_duration_minutes or 0 for r in recs)
     hrs, mins = divmod(work_mins, 60)
 
@@ -256,17 +259,64 @@ def compose_teacher_weekly_message(employee: Employee, week_start: date, week_en
     for r in recs:
         in_str = r.actual_in[:5] if r.actual_in and r.actual_in != "00:00" else "--"
         out_str = r.actual_out[:5] if r.actual_out and r.actual_out != "00:00" else "--"
-        late_tag = f" (+{r.school_late_minutes}m late)" if r.is_late else ""
-        day_lines.append(f"{r.attendance_date.strftime('%a %d-%b')}: {r.status_code} ({in_str}-{out_str}){late_tag}")
+        d_hrs, d_mins = divmod(r.work_duration_minutes or 0, 60)
+        tags = []
+        if r.is_late:
+            tags.append(f"+{r.school_late_minutes or r.late_by_minutes}m late")
+        if r.is_early_departure:
+            tags.append(f"-{r.school_early_minutes or r.early_by_minutes}m early")
+        tag_str = f" [{', '.join(tags)}]" if tags else ""
+        day_lines.append(
+            f"{r.attendance_date.strftime('%a %d-%b')}: {r.status_code} | {in_str}-{out_str} ({d_hrs}h {d_mins:02d}m){tag_str}"
+        )
 
     body_lines = "\n".join(day_lines) if day_lines else "No records logged this week."
+    dept_name = employee.department.name if employee.department_id else ""
     return (
-        f"IRSHAD ENGLISH SCHOOL - WEEKLY ATTENDANCE\n"
+        f"IRSHAD ENGLISH SCHOOL, MELATTUR\n"
+        f"WEEKLY FULL ATTENDANCE REPORT\n\n"
         f"Teacher: {employee.full_name} (Code {employee.employee_code})\n"
-        f"Week: {week_start.strftime('%d-%b')} to {week_end.strftime('%d-%b-%Y')}\n\n"
-        f"Present: {present} | Absent: {absent} | Half Day: {half} | Late: {late}\n"
+        f"Department: {dept_name}\n"
+        f"Period: {week_start.strftime('%d-%b-%Y')} to {week_end.strftime('%d-%b-%Y')}\n\n"
+        f"Present: {present} | Absent: {absent} | Half Day: {half}\n"
+        f"Late (>08:30): {late} | Early Out: {early}\n"
         f"Total Work Hours: {hrs}h {mins:02d}m\n\n"
-        f"{body_lines}"
+        f"Daily Breakdown:\n{body_lines}"
+    )
+
+
+def compose_teacher_daily_message(employee: Employee, rec: AttendanceRecord | None, target_date: date) -> str:
+    """Build an individual teacher's daily attendance summary."""
+    date_label = target_date.strftime("%d-%b-%Y (%a)")
+    if rec is None:
+        return (
+            f"IRSHAD ENGLISH SCHOOL, MELATTUR\n"
+            f"DAILY ATTENDANCE\n\n"
+            f"Teacher: {employee.full_name} ({employee.employee_code})\n"
+            f"Date: {date_label}\n"
+            f"Status: No punch recorded"
+        )
+    in_str = rec.actual_in[:5] if rec.actual_in and rec.actual_in != "00:00" else "--"
+    out_str = (
+        "Missed OUT"
+        if rec.is_system_entry_out or rec.missed_out_punch
+        else (rec.actual_out[:5] if rec.actual_out and rec.actual_out != "00:00" else "--")
+    )
+    hrs, mins = divmod(rec.work_duration_minutes or 0, 60)
+    notes = []
+    if rec.is_late:
+        notes.append(f"Late +{rec.school_late_minutes or rec.late_by_minutes}m (after 08:30)")
+    if rec.is_early_departure:
+        notes.append(f"Early Out -{rec.school_early_minutes or rec.early_by_minutes}m")
+    note_line = f"\nNote: {'; '.join(notes)}" if notes else ""
+    return (
+        f"IRSHAD ENGLISH SCHOOL, MELATTUR\n"
+        f"DAILY ATTENDANCE\n\n"
+        f"Teacher: {employee.full_name} ({employee.employee_code})\n"
+        f"Date: {date_label}\n"
+        f"Status: {rec.status_code}\n"
+        f"Check-in: {in_str} | Check-out: {out_str}\n"
+        f"Work Duration: {hrs}h {mins:02d}m{note_line}"
     )
 
 
@@ -499,9 +549,36 @@ def send_weekly_reports(
 
     send_teachers = bool(cfg.weekly_send_to_teachers if include_teachers is None else include_teachers)
     if send_teachers:
-        teachers = Employee.objects.filter(is_active=True).exclude(phone_number="").order_by("full_name")
+        attach_pdf = (
+            getattr(cfg, "provider", "CLOUD_API") == "QR_BRIDGE"
+            and getattr(cfg, "weekly_attach_pdf", True)
+        )
+        teachers = (
+            Employee.objects.filter(is_active=True)
+            .exclude(phone_number="")
+            .select_related("department")
+            .order_by("full_name")
+        )
         for emp in teachers:
             t_msg = compose_teacher_weekly_message(emp, week_start, week_end_date)
+            t_pdf: bytes | None = None
+            t_pdf_name = ""
+            if attach_pdf:
+                emp_recs = list(
+                    AttendanceRecord.objects.filter(
+                        employee=emp,
+                        attendance_date__gte=week_start,
+                        attendance_date__lte=week_end_date,
+                    )
+                    .select_related("employee", "department")
+                    .order_by("attendance_date")
+                )
+                if emp_recs:
+                    t_pdf = export_attendance_pdf(
+                        emp_recs,
+                        title=f"Weekly Attendance - {emp.full_name} ({week_start.strftime('%d-%b')} to {week_end_date.strftime('%d-%b-%Y')})",
+                    )
+                    t_pdf_name = f"ies_weekly_{emp.employee_code}_{week_start}_{week_end_date}.pdf"
             logs.append(
                 send_whatsapp_message(
                     recipient_name=emp.full_name,
@@ -510,6 +587,135 @@ def send_weekly_reports(
                     report_date=week_end_date,
                     message_type="WEEKLY_TEACHER",
                     force_manual=force_manual,
+                    attachment_bytes=t_pdf,
+                    attachment_filename=t_pdf_name,
+                    attachment_mimetype="application/pdf",
                 )
             )
+    return logs
+
+
+def _already_sent_phones(report_date: date, message_type: str) -> set[str]:
+    return set(
+        WhatsAppDeliveryLog.objects.filter(
+            report_date=report_date,
+            message_type=message_type,
+            status=WhatsAppDeliveryLog.STATUS_SENT,
+        ).values_list("recipient_phone", flat=True)
+    )
+
+
+def send_teacher_daily_reports(target_date: date, force_manual: bool = False) -> list[WhatsAppDeliveryLog]:
+    """Send each active teacher with a phone number their individual Daily Attendance Report."""
+    already = set() if force_manual else _already_sent_phones(target_date, "DAILY_TEACHER")
+    rec_map = {
+        r.employee_id: r
+        for r in AttendanceRecord.objects.filter(
+            attendance_date=target_date,
+            employee__is_active=True,
+        ).select_related("employee", "department")
+    }
+    teachers = (
+        Employee.objects.filter(is_active=True)
+        .exclude(phone_number="")
+        .select_related("department")
+        .order_by("full_name")
+    )
+    logs: list[WhatsAppDeliveryLog] = []
+    for emp in teachers:
+        norm = normalize_whatsapp_phone(emp.phone_number)
+        if not norm or norm in already:
+            continue
+        msg = compose_teacher_daily_message(emp, rec_map.get(emp.id), target_date)
+        logs.append(
+            send_whatsapp_message(
+                recipient_name=emp.full_name,
+                recipient_phone=emp.phone_number,
+                message_text=msg,
+                report_date=target_date,
+                message_type="DAILY_TEACHER",
+                force_manual=force_manual,
+            )
+        )
+    return logs
+
+
+def send_absent_teacher_alerts(target_date: date, force_manual: bool = False) -> list[WhatsAppDeliveryLog]:
+    """Send an individual WhatsApp alert to each teacher marked Absent (A) on `target_date`."""
+    already = set() if force_manual else _already_sent_phones(target_date, "ABSENT_ALERT")
+    absent_recs = list(
+        AttendanceRecord.objects.filter(
+            attendance_date=target_date,
+            status_code=AttendanceRecord.STATUS_ABSENT,
+            employee__is_active=True,
+        )
+        .exclude(employee__phone_number="")
+        .select_related("employee")
+        .order_by("employee__full_name")
+    )
+    date_label = target_date.strftime("%d-%b-%Y (%a)")
+    logs: list[WhatsAppDeliveryLog] = []
+    for rec in absent_recs:
+        emp = rec.employee
+        norm = normalize_whatsapp_phone(emp.phone_number)
+        if not norm or norm in already:
+            continue
+        msg = (
+            f"IRSHAD ENGLISH SCHOOL, MELATTUR\n"
+            f"ATTENDANCE ALERT - ABSENT\n\n"
+            f"Dear {emp.full_name},\n"
+            f"You are marked ABSENT today ({date_label}).\n"
+            f"If you are on approved leave or missed punching, please inform the school office."
+        )
+        logs.append(
+            send_whatsapp_message(
+                recipient_name=emp.full_name,
+                recipient_phone=emp.phone_number,
+                message_text=msg,
+                report_date=target_date,
+                message_type="ABSENT_ALERT",
+                force_manual=force_manual,
+            )
+        )
+    return logs
+
+
+def send_late_teacher_alerts(target_date: date, force_manual: bool = False) -> list[WhatsAppDeliveryLog]:
+    """Send an individual WhatsApp alert to each teacher marked Late (>08:30) on `target_date`."""
+    already = set() if force_manual else _already_sent_phones(target_date, "LATE_ALERT")
+    late_recs = list(
+        AttendanceRecord.objects.filter(
+            attendance_date=target_date,
+            is_late=True,
+            employee__is_active=True,
+        )
+        .exclude(employee__phone_number="")
+        .select_related("employee")
+        .order_by("actual_in", "employee__full_name")
+    )
+    date_label = target_date.strftime("%d-%b-%Y (%a)")
+    logs: list[WhatsAppDeliveryLog] = []
+    for rec in late_recs:
+        emp = rec.employee
+        norm = normalize_whatsapp_phone(emp.phone_number)
+        if not norm or norm in already:
+            continue
+        late_mins = rec.school_late_minutes or rec.late_by_minutes or 0
+        in_str = rec.actual_in[:5] if rec.actual_in else "--"
+        msg = (
+            f"IRSHAD ENGLISH SCHOOL, MELATTUR\n"
+            f"ATTENDANCE ALERT - LATE ARRIVAL\n\n"
+            f"Dear {emp.full_name},\n"
+            f"Your arrival on {date_label} was recorded at {in_str} (+{late_mins}m after 08:30)."
+        )
+        logs.append(
+            send_whatsapp_message(
+                recipient_name=emp.full_name,
+                recipient_phone=emp.phone_number,
+                message_text=msg,
+                report_date=target_date,
+                message_type="LATE_ALERT",
+                force_manual=force_manual,
+            )
+        )
     return logs

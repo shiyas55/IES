@@ -34,7 +34,10 @@ from attendance.services.cloud_sync_service import (
 from attendance.services.rules_engine import run_auto_checkout_job
 from attendance.services.sync_service import sync_from_essl_direct, sync_from_smartoffice
 from attendance.services.whatsapp_service import (
+    send_absent_teacher_alerts,
     send_daily_reports_to_recipients,
+    send_late_teacher_alerts,
+    send_teacher_daily_reports,
     send_weekly_reports,
 )
 from integrations.essl_device import capture_essl_realtime_events
@@ -282,26 +285,42 @@ class Command(BaseCommand):
                             cycle_error = str(exc)
                         logger.exception("Cloud sync queue processing error")
 
-                # 5) Daily & Weekend Weekly WhatsApp summary schedule
+                # 5) Daily, Absent, Late & Weekend Weekly WhatsApp summary schedule
                 try:
                     wa_cfg = WhatsAppConfig.get_solo()
-                    if wa_cfg.enabled and (wa_cfg.recipients_json or getattr(wa_cfg, "weekly_send_to_teachers", False)):
+                    if wa_cfg.enabled:
                         now_local = timezone.localtime()
                         today = now_local.date()
 
-                        if wa_cfg.recipients_json:
-                            target_hhmm = (wa_cfg.daily_report_time or "09:30").strip()
-                            try:
-                                target_t = datetime.strptime(target_hhmm, "%H:%M").time()
-                            except ValueError:
-                                target_t = datetime.strptime("09:30", "%H:%M").time()
+                        target_hhmm = (wa_cfg.daily_report_time or "09:30").strip()
+                        try:
+                            target_t = datetime.strptime(target_hhmm, "%H:%M").time()
+                        except ValueError:
+                            target_t = datetime.strptime("09:30", "%H:%M").time()
+
+                        if wa_cfg.recipients_json and now_local.time() >= target_t:
                             already_sent = WhatsAppDeliveryLog.objects.filter(
                                 report_date=today,
                                 message_type="DAILY_SUMMARY",
                                 status=WhatsAppDeliveryLog.STATUS_SENT,
                             ).exists()
-                            if now_local.time() >= target_t and not already_sent:
+                            if not already_sent:
                                 send_daily_reports_to_recipients(today)
+
+                        if getattr(wa_cfg, "absent_alert_to_teachers", False) and now_local.time() >= target_t:
+                            send_absent_teacher_alerts(today)
+
+                        if getattr(wa_cfg, "late_alert_to_teachers", False):
+                            send_late_teacher_alerts(today)
+
+                        if getattr(wa_cfg, "daily_send_to_teachers", False):
+                            dt_hhmm = (getattr(wa_cfg, "daily_teacher_time", "14:30") or "14:30").strip()
+                            try:
+                                dt_t = datetime.strptime(dt_hhmm, "%H:%M").time()
+                            except ValueError:
+                                dt_t = datetime.strptime("14:30", "%H:%M").time()
+                            if now_local.time() >= dt_t:
+                                send_teacher_daily_reports(today)
 
                         if getattr(wa_cfg, "weekly_enabled", False):
                             wk_day = (getattr(wa_cfg, "weekly_report_day", "Friday") or "Friday").strip().lower()

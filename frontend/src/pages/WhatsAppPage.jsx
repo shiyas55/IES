@@ -107,6 +107,10 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
         api_version: cfg.api_version,
         phone_number_id: cfg.phone_number_id,
         daily_report_time: cfg.daily_report_time,
+        daily_send_to_teachers: Boolean(cfg.daily_send_to_teachers),
+        daily_teacher_time: cfg.daily_teacher_time || "14:30",
+        absent_alert_to_teachers: Boolean(cfg.absent_alert_to_teachers),
+        late_alert_to_teachers: Boolean(cfg.late_alert_to_teachers),
         weekly_enabled: Boolean(cfg.weekly_enabled),
         weekly_report_day: cfg.weekly_report_day || "Friday",
         weekly_report_time: cfg.weekly_report_time || "15:00",
@@ -224,6 +228,23 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
       });
       const sentCount = res.filter((r) => r.status === "SENT").length;
       setMsgBanner(`Weekend weekly report processed: ${sentCount}/${res.length} sent.`);
+      loadAll();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const sendTeacherAction = async (endpoint, label) => {
+    setSending(true);
+    try {
+      const res = await apiRequest(endpoint, {
+        method: "POST",
+        body: JSON.stringify({ date: previewDate }),
+      });
+      const sentCount = res.filter((r) => r.status === "SENT").length;
+      setMsgBanner(`${label}: ${sentCount}/${res.length} sent.`);
       loadAll();
     } catch (err) {
       alert(err.message);
@@ -427,7 +448,49 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
                   checked={Boolean(cfg.weekly_send_to_teachers)}
                   onChange={(e) => setCfg({ ...cfg, weekly_send_to_teachers: e.target.checked })}
                 />
-                Also Send Each Teacher ({teachersWithPhone.length} numbers)
+                Send Full Weekly Report (+ PDF) to Each Teacher ({teachersWithPhone.length})
+              </label>
+            </div>
+          </div>
+
+          {/* Individual Teacher Daily, Absent & Late Alerts */}
+          <div className="p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-2.5 text-xs">
+            <div className="font-bold text-slate-900 flex items-center gap-1.5">
+              <Users className="w-3.5 h-3.5 text-emerald-700" /> Each Teacher Personal Reports & Alerts
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+              <label className="inline-flex items-center gap-2 font-medium">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cfg.daily_send_to_teachers)}
+                  onChange={(e) => setCfg({ ...cfg, daily_send_to_teachers: e.target.checked })}
+                />
+                Send Daily Report to Each Teacher
+              </label>
+              <div className="flex items-center gap-2">
+                <span className="text-slate-600 font-semibold">Teacher Daily Time:</span>
+                <input
+                  type="time"
+                  value={cfg.daily_teacher_time || "14:30"}
+                  onChange={(e) => setCfg({ ...cfg, daily_teacher_time: e.target.value })}
+                  className="px-2.5 py-1 rounded border border-slate-300 bg-white"
+                />
+              </div>
+              <label className="inline-flex items-center gap-2 font-medium">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cfg.absent_alert_to_teachers)}
+                  onChange={(e) => setCfg({ ...cfg, absent_alert_to_teachers: e.target.checked })}
+                />
+                Send Absent Alert to Absent Teachers
+              </label>
+              <label className="inline-flex items-center gap-2 font-medium">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cfg.late_alert_to_teachers)}
+                  onChange={(e) => setCfg({ ...cfg, late_alert_to_teachers: e.target.checked })}
+                />
+                Send Late Alert (&gt;08:30) to Late Teachers
               </label>
             </div>
           </div>
@@ -669,6 +732,30 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-semibold"
                   >
                     <Send className="w-3.5 h-3.5" /> Send Weekly Report
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sending}
+                    onClick={() => sendTeacherAction("/whatsapp/send-teacher-daily/", "Teacher Daily Reports")}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-semibold"
+                  >
+                    <Send className="w-3.5 h-3.5" /> Send Teacher Daily
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sending}
+                    onClick={() => sendTeacherAction("/whatsapp/send-absent-alerts/", "Absent Teacher Alerts")}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold"
+                  >
+                    <Send className="w-3.5 h-3.5" /> Send Absent Alerts
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sending}
+                    onClick={() => sendTeacherAction("/whatsapp/send-late-alerts/", "Late Teacher Alerts")}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-semibold"
+                  >
+                    <Send className="w-3.5 h-3.5" /> Send Late Alerts
                   </button>
                 </div>
               </div>

@@ -62,6 +62,9 @@ from integrations.essl_device import fetch_from_essl_device
 from attendance.services.whatsapp_service import (
     compose_daily_attendance_message,
     compose_weekly_attendance_message,
+    send_absent_teacher_alerts,
+    send_late_teacher_alerts,
+    send_teacher_daily_reports,
     send_weekly_reports,
     send_whatsapp_message,
 )
@@ -432,6 +435,27 @@ class SecurityAndWhatsAppTests(TestCase):
 
         self.client.force_authenticate(user=self.admin)
         self.assertEqual(self.client.get("/api/whatsapp/weekly-preview/?date=2026-12-14").status_code, 200)
+
+        # Individual teacher daily, absent & late alerts
+        with patch("attendance.services.whatsapp_service.requests.post", return_value=bridge_resp):
+            td_logs = send_teacher_daily_reports(date(2026, 12, 14))
+            abs_logs = send_absent_teacher_alerts(date(2026, 12, 14))
+            # Duplicate auto-run on same date should skip already-sent absent alert
+            abs_dup = send_absent_teacher_alerts(date(2026, 12, 14))
+        self.assertEqual(len(td_logs), 1)
+        self.assertEqual(len(abs_logs), 1)
+        self.assertEqual(len(abs_dup), 0)
+
+        self.rec.status_code = "P"
+        self.rec.actual_in = "08:36:00"
+        self.rec.is_late = True
+        self.rec.school_late_minutes = 6
+        self.rec.save()
+        with patch("attendance.services.whatsapp_service.requests.post", return_value=bridge_resp):
+            late_logs = send_late_teacher_alerts(date(2026, 12, 14))
+            resp_late = self.client.post("/api/whatsapp/send-late-alerts/", {"date": "2026-12-14"}, format="json")
+        self.assertEqual(len(late_logs), 1)
+        self.assertEqual(resp_late.status_code, 200)
 
 
 class DeterministicRulesAndSyncRegressionTests(TestCase):

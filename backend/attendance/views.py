@@ -121,7 +121,10 @@ from attendance.services.whatsapp_service import (
     connect_whatsapp_bridge,
     disconnect_whatsapp_bridge,
     get_whatsapp_bridge_status,
+    send_absent_teacher_alerts,
     send_daily_reports_to_recipients,
+    send_late_teacher_alerts,
+    send_teacher_daily_reports,
     send_weekly_reports,
     send_whatsapp_message,
 )
@@ -1123,6 +1126,75 @@ def whatsapp_send_daily_view(request):
         "WhatsAppDeliveryLog",
         target_date.isoformat(),
         f"Dispatched daily WhatsApp summary for {target_date} to {len(logs)} recipient(s).",
+    )
+    return Response(WhatsAppDeliveryLogSerializer(logs, many=True).data)
+
+
+@api_view(["POST"])
+@permission_classes([IsAdminRole])
+def whatsapp_send_teacher_daily_view(request):
+    cfg = WhatsAppConfig.get_solo()
+    latest = AttendanceRecord.objects.order_by("-attendance_date").first()
+    target_date = _parse_date_param(
+        request.data.get("date"),
+        fallback=latest.attendance_date if latest else timezone.localdate(),
+    )
+    logs = send_teacher_daily_reports(
+        target_date,
+        force_manual=(getattr(cfg, "provider", "CLOUD_API") == "QR_BRIDGE"),
+    )
+    _record_audit(
+        request,
+        "WHATSAPP_TEACHER_DAILY",
+        "WhatsAppDeliveryLog",
+        target_date.isoformat(),
+        f"Dispatched daily individual WhatsApp reports for {target_date} to {len(logs)} teacher(s).",
+    )
+    return Response(WhatsAppDeliveryLogSerializer(logs, many=True).data)
+
+
+@api_view(["POST"])
+@permission_classes([IsAdminRole])
+def whatsapp_send_absent_alerts_view(request):
+    cfg = WhatsAppConfig.get_solo()
+    latest = AttendanceRecord.objects.order_by("-attendance_date").first()
+    target_date = _parse_date_param(
+        request.data.get("date"),
+        fallback=latest.attendance_date if latest else timezone.localdate(),
+    )
+    logs = send_absent_teacher_alerts(
+        target_date,
+        force_manual=(getattr(cfg, "provider", "CLOUD_API") == "QR_BRIDGE"),
+    )
+    _record_audit(
+        request,
+        "WHATSAPP_ABSENT_ALERTS",
+        "WhatsAppDeliveryLog",
+        target_date.isoformat(),
+        f"Dispatched absent WhatsApp alerts for {target_date} to {len(logs)} teacher(s).",
+    )
+    return Response(WhatsAppDeliveryLogSerializer(logs, many=True).data)
+
+
+@api_view(["POST"])
+@permission_classes([IsAdminRole])
+def whatsapp_send_late_alerts_view(request):
+    cfg = WhatsAppConfig.get_solo()
+    latest = AttendanceRecord.objects.order_by("-attendance_date").first()
+    target_date = _parse_date_param(
+        request.data.get("date"),
+        fallback=latest.attendance_date if latest else timezone.localdate(),
+    )
+    logs = send_late_teacher_alerts(
+        target_date,
+        force_manual=(getattr(cfg, "provider", "CLOUD_API") == "QR_BRIDGE"),
+    )
+    _record_audit(
+        request,
+        "WHATSAPP_LATE_ALERTS",
+        "WhatsAppDeliveryLog",
+        target_date.isoformat(),
+        f"Dispatched late WhatsApp alerts for {target_date} to {len(logs)} teacher(s).",
     )
     return Response(WhatsAppDeliveryLogSerializer(logs, many=True).data)
 
