@@ -427,14 +427,23 @@ class SecurityAndWhatsAppTests(TestCase):
         bridge_resp.status_code = 200
         bridge_resp.content = b'{"ok": true, "messageId": "qr.msg.1"}'
         bridge_resp.json.return_value = {"ok": True, "messageId": "qr.msg.1"}
-        with patch("attendance.services.whatsapp_service.requests.post", return_value=bridge_resp):
+        with patch("attendance.services.whatsapp_service.requests.post", return_value=bridge_resp) as post_mock:
             wk_logs = send_weekly_reports(date(2026, 12, 14))
         self.assertEqual(len(wk_logs), 2)
         self.assertTrue(all(l.status == WhatsAppDeliveryLog.STATUS_SENT for l in wk_logs))
         self.assertEqual({l.recipient_phone for l in wk_logs}, {"919037432353", "919496841165"})
+        teacher_calls = [c.kwargs["json"] for c in post_mock.call_args_list if c.kwargs["json"].get("to") == "919496841165"]
+        self.assertEqual(len(teacher_calls), 1)
+        self.assertEqual(teacher_calls[0]["mimetype"], "image/png")
+        self.assertTrue(teacher_calls[0]["fileName"].endswith(".png"))
+        import base64 as _b64
+        self.assertTrue(_b64.b64decode(teacher_calls[0]["documentBase64"]).startswith(b"\x89PNG"))
 
         self.client.force_authenticate(user=self.admin)
         self.assertEqual(self.client.get("/api/whatsapp/weekly-preview/?date=2026-12-14").status_code, 200)
+        card_prev = self.client.get("/api/whatsapp/weekly-card-preview/?date=2026-12-14")
+        self.assertEqual(card_prev.status_code, 200)
+        self.assertTrue(_b64.b64decode(card_prev.json()["imageBase64"]).startswith(b"\x89PNG"))
 
         # Individual teacher daily, absent & late alerts
         with patch("attendance.services.whatsapp_service.requests.post", return_value=bridge_resp):

@@ -118,6 +118,7 @@ from attendance.services.sync_service import (
 )
 from integrations.essl_device import test_essl_connection
 from attendance.management.commands.run_sync_worker import get_active_sync_interval_minutes
+from attendance.services.weekly_card_image import render_teacher_weekly_report_png
 from attendance.services.whatsapp_service import (
     compose_daily_attendance_message,
     compose_weekly_attendance_message,
@@ -1251,6 +1252,50 @@ def whatsapp_weekly_preview_view(request):
     )
     msg, stats = compose_weekly_attendance_message(target_date)
     return Response({"message": msg, "stats": stats})
+
+
+@api_view(["GET"])
+@permission_classes([IsNotReportViewer])
+def whatsapp_weekly_card_preview_view(request):
+    import base64 as _b64
+
+    latest = AttendanceRecord.objects.order_by("-attendance_date").first()
+    target_date = _parse_date_param(
+        request.query_params.get("date"),
+        fallback=latest.attendance_date if latest else timezone.localdate(),
+    )
+    week_start = target_date - timedelta(days=6)
+    emp_id = request.query_params.get("employee_id")
+    emp = None
+    if emp_id:
+        emp = Employee.objects.filter(pk=emp_id, is_active=True).select_related("department").first()
+    if emp is None:
+        emp = (
+            Employee.objects.filter(is_active=True)
+            .exclude(phone_number="")
+            .select_related("department")
+            .order_by("full_name")
+            .first()
+        ) or Employee.objects.filter(is_active=True).select_related("department").order_by("full_name").first()
+    if emp is None:
+        return Response({"imageBase64": "", "employee": None, "week_start": week_start.isoformat(), "week_end": target_date.isoformat()})
+
+    recs = list(
+        AttendanceRecord.objects.filter(
+            employee=emp,
+            attendance_date__gte=week_start,
+            attendance_date__lte=target_date,
+        )
+        .select_related("employee", "department")
+        .order_by("attendance_date")
+    )
+    png_bytes = render_teacher_weekly_report_png(emp, week_start, target_date, recs)
+    return Response({
+        "imageBase64": _b64.b64encode(png_bytes).decode("ascii"),
+        "employee": {"id": emp.id, "full_name": emp.full_name, "employee_code": emp.employee_code},
+        "week_start": week_start.isoformat(),
+        "week_end": target_date.isoformat(),
+    })
 
 
 @api_view(["POST"])

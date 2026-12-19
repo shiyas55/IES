@@ -21,6 +21,7 @@ from django.utils import timezone
 
 from attendance.models import AttendanceRecord, Employee, WhatsAppConfig, WhatsAppDeliveryLog
 from attendance.services.report_service import export_attendance_pdf
+from attendance.services.weekly_card_image import render_teacher_weekly_report_png
 
 logger = logging.getLogger(__name__)
 
@@ -549,10 +550,8 @@ def send_weekly_reports(
 
     send_teachers = bool(cfg.weekly_send_to_teachers if include_teachers is None else include_teachers)
     if send_teachers:
-        attach_pdf = (
-            getattr(cfg, "provider", "CLOUD_API") == "QR_BRIDGE"
-            and getattr(cfg, "weekly_attach_pdf", True)
-        )
+        use_qr_bridge = getattr(cfg, "provider", "CLOUD_API") == "QR_BRIDGE"
+        attach_pdf = bool(use_qr_bridge and getattr(cfg, "weekly_attach_pdf", True))
         teachers = (
             Employee.objects.filter(is_active=True)
             .exclude(phone_number="")
@@ -560,25 +559,43 @@ def send_weekly_reports(
             .order_by("full_name")
         )
         for emp in teachers:
-            t_msg = compose_teacher_weekly_message(emp, week_start, week_end_date)
-            t_pdf: bytes | None = None
-            t_pdf_name = ""
-            if attach_pdf:
-                emp_recs = list(
-                    AttendanceRecord.objects.filter(
-                        employee=emp,
-                        attendance_date__gte=week_start,
-                        attendance_date__lte=week_end_date,
-                    )
-                    .select_related("employee", "department")
-                    .order_by("attendance_date")
+            emp_recs = list(
+                AttendanceRecord.objects.filter(
+                    employee=emp,
+                    attendance_date__gte=week_start,
+                    attendance_date__lte=week_end_date,
                 )
-                if emp_recs:
-                    t_pdf = export_attendance_pdf(
+                .select_related("employee", "department")
+                .order_by("attendance_date")
+            )
+            t_msg = compose_teacher_weekly_message(emp, week_start, week_end_date)
+            t_attachment: bytes | None = None
+            t_name = ""
+            t_mime = "application/pdf"
+            if use_qr_bridge:
+                try:
+                    t_attachment = render_teacher_weekly_report_png(
+                        emp,
+                        week_start,
+                        week_end_date,
                         emp_recs,
-                        title=f"Weekly Attendance - {emp.full_name} ({week_start.strftime('%d-%b')} to {week_end_date.strftime('%d-%b-%Y')})",
                     )
-                    t_pdf_name = f"ies_weekly_{emp.employee_code}_{week_start}_{week_end_date}.pdf"
+                    t_name = f"ies_weekly_{emp.employee_code}_{week_start}_{week_end_date}.png"
+                    t_mime = "image/png"
+                    t_msg = (
+                        f"*IRSHAD ENGLISH SCHOOL, MELATTUR*\n"
+                        f"Weekly Attendance Report ({week_start.strftime('%d %b')} - {week_end_date.strftime('%d %b %Y')})\n"
+                        f"Staff: *{emp.full_name}*"
+                    )
+                except Exception as exc:
+                    logger.warning("Weekly PNG card failed for %s: %s", emp.employee_code, exc)
+                    if attach_pdf and emp_recs:
+                        t_attachment = export_attendance_pdf(
+                            emp_recs,
+                            title=f"Weekly Attendance - {emp.full_name} ({week_start.strftime('%d-%b')} to {week_end_date.strftime('%d-%b-%Y')})",
+                        )
+                        t_name = f"ies_weekly_{emp.employee_code}_{week_start}_{week_end_date}.pdf"
+                        t_mime = "application/pdf"
             logs.append(
                 send_whatsapp_message(
                     recipient_name=emp.full_name,
@@ -587,9 +604,9 @@ def send_weekly_reports(
                     report_date=week_end_date,
                     message_type="WEEKLY_TEACHER",
                     force_manual=force_manual,
-                    attachment_bytes=t_pdf,
-                    attachment_filename=t_pdf_name,
-                    attachment_mimetype="application/pdf",
+                    attachment_bytes=t_attachment,
+                    attachment_filename=t_name,
+                    attachment_mimetype=t_mime,
                 )
             )
     return logs

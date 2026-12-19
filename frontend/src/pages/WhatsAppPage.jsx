@@ -11,6 +11,8 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
   const [previewMode, setPreviewMode] = useState("weekly"); // "daily" | "weekly"
   const [dailyPreview, setDailyPreview] = useState("");
   const [weeklyPreview, setWeeklyPreview] = useState("");
+  const [weeklyCardImage, setWeeklyCardImage] = useState("");
+  const [previewEmpId, setPreviewEmpId] = useState("");
   const todayIso = new Date().toLocaleDateString("en-CA");
   const [previewDate, setPreviewDate] = useState(selectedDate || todayIso);
   const [logs, setLogs] = useState([]);
@@ -64,6 +66,15 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
     apiRequest(`/whatsapp/weekly-preview/?date=${previewDate}`)
       .then((res) => setWeeklyPreview(res.message))
       .catch(() => {});
+    const cardQuery = `date=${previewDate}${previewEmpId ? `&employee_id=${previewEmpId}` : ""}`;
+    apiRequest(`/whatsapp/weekly-card-preview/?${cardQuery}`)
+      .then((res) => {
+        setWeeklyCardImage(res.imageBase64 || "");
+        if (!previewEmpId && res.employee?.id) {
+          setPreviewEmpId(String(res.employee.id));
+        }
+      })
+      .catch(() => setWeeklyCardImage(""));
     apiRequest("/whatsapp/logs/").then(setLogs).catch(() => {});
     apiRequest("/employees/").then((d) => setEmployees(d.results || d)).catch(() => {});
     loadBridge();
@@ -72,6 +83,13 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
   useEffect(() => {
     loadAll();
   }, [previewDate]);
+
+  useEffect(() => {
+    if (!previewEmpId) return;
+    apiRequest(`/whatsapp/weekly-card-preview/?date=${previewDate}&employee_id=${previewEmpId}`)
+      .then((res) => setWeeklyCardImage(res.imageBase64 || ""))
+      .catch(() => {});
+  }, [previewEmpId]);
 
   useEffect(() => {
     if (!bridge || bridge.status === "CONNECTED" || bridge.status === "LOCAL_ONLY") {
@@ -684,6 +702,47 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
                 className="px-2.5 py-1 rounded border border-slate-300 text-xs"
               />
             </div>
+
+            {previewMode === "weekly" && (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                    Teacher WhatsApp Image Card Preview
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={previewEmpId}
+                      onChange={(e) => setPreviewEmpId(e.target.value)}
+                      className="px-2.5 py-1 rounded border border-slate-300 text-xs bg-white max-w-[200px]"
+                    >
+                      {employees.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.full_name}
+                        </option>
+                      ))}
+                    </select>
+                    {weeklyCardImage && (
+                      <a
+                        href={`data:image/png;base64,${weeklyCardImage}`}
+                        download={`ies_weekly_report_${previewDate}.png`}
+                        className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-semibold"
+                      >
+                        Download PNG
+                      </a>
+                    )}
+                  </div>
+                </div>
+                {weeklyCardImage && (
+                  <div className="rounded-xl bg-slate-950 p-3 flex justify-center border border-slate-800">
+                    <img
+                      src={`data:image/png;base64,${weeklyCardImage}`}
+                      alt="IES Weekly Attendance Report Card"
+                      className="max-h-[420px] w-auto rounded-lg shadow-lg"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             <pre className="p-4 rounded-lg bg-slate-900 text-emerald-300 font-mono text-xs whitespace-pre-wrap leading-relaxed max-h-80 overflow-y-auto">
               {previewMode === "weekly" ? weeklyPreview : dailyPreview}

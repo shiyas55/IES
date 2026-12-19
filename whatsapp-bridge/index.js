@@ -363,12 +363,20 @@ app.post("/send", async (req, res) => {
     let sent = null;
     if (documentBase64) {
       const buf = Buffer.from(documentBase64, "base64");
-      sent = await sock.sendMessage(jid, {
-        document: buf,
-        fileName,
-        mimetype,
-        caption,
-      });
+      if (mimetype.toLowerCase().startsWith("image/")) {
+        sent = await sock.sendMessage(jid, {
+          image: buf,
+          mimetype,
+          caption,
+        });
+      } else {
+        sent = await sock.sendMessage(jid, {
+          document: buf,
+          fileName,
+          mimetype,
+          caption,
+        });
+      }
     } else {
       sent = await sock.sendMessage(jid, { text });
     }

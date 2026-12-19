@@ -50,6 +50,7 @@ urlpatterns = [
     path("whatsapp/config/", views.whatsapp_config_view, name="api-whatsapp-config"),
     path("whatsapp/preview/", views.whatsapp_preview_view, name="api-whatsapp-preview"),
     path("whatsapp/weekly-preview/", views.whatsapp_weekly_preview_view, name="api-whatsapp-weekly-preview"),
+    path("whatsapp/weekly-card-preview/", views.whatsapp_weekly_card_preview_view, name="api-whatsapp-weekly-card-preview"),
     path("whatsapp/send-test/", views.whatsapp_send_test_view, name="api-whatsapp-send-test"),
     path("whatsapp/send-daily/", views.whatsapp_send_daily_view, name="api-whatsapp-send-daily"),
     path("whatsapp/send-teacher-daily/", views.whatsapp_send_teacher_daily_view, name="api-whatsapp-send-teacher-daily"),
