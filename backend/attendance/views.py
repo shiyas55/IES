@@ -1675,6 +1675,80 @@ def class_teachers_setup_view(request):
 # ---------------------------------------------------------------------------
 
 
+def _get_lan_autorun_info() -> dict:
+    """Detect local network URLs, Windows startup shortcut, and port 8765 firewall rule without UI popups."""
+    import socket as _socket
+    import subprocess as _sub
+    import sys as _sys
+
+    port = int(os.getenv("BACKEND_PORT", "8765") or 8765)
+    if os.getenv("VERCEL") or "test" in _sys.argv:
+        return {
+            "lan_ip": "",
+            "hostname": "",
+            "port": port,
+            "lan_url": "",
+            "mdns_url": "",
+            "teacher_lan_url": "",
+            "startup_enabled": False,
+            "firewall_open": False,
+        }
+
+    lan_ip = ""
+    try:
+        sock = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+        sock.settimeout(0.3)
+        sock.connect(("192.168.1.1", 80))
+        lan_ip = sock.getsockname()[0]
+        sock.close()
+    except Exception:
+        try:
+            lan_ip = _socket.gethostbyname(_socket.gethostname())
+        except Exception:
+            lan_ip = ""
+    if lan_ip.startswith("127."):
+        lan_ip = ""
+
+    host = _socket.gethostname().strip().lower()
+    mdns_host = f"{host}.local" if host else ""
+
+    startup_enabled = False
+    if os.name == "nt":
+        appdata = os.getenv("APPDATA", "")
+        if appdata:
+            startup_dir = Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+            startup_enabled = (startup_dir / "IES_Attendance_Silent.lnk").is_file() or (
+                startup_dir / "IES Attendance AutoStart.lnk"
+            ).is_file()
+
+    firewall_open = False
+    if os.name == "nt":
+        try:
+            proc = _sub.run(
+                ["netsh", "advfirewall", "firewall", "show", "rule", "name=IES Attendance LAN 8765"],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                creationflags=0x08000000,
+            )
+            firewall_open = proc.returncode == 0
+        except Exception:
+            firewall_open = False
+
+    lan_url = f"http://{lan_ip}:{port}" if lan_ip else ""
+    mdns_url = f"http://{mdns_host}:{port}" if mdns_host else ""
+    return {
+        "lan_ip": lan_ip,
+        "hostname": host,
+        "port": port,
+        "lan_url": lan_url,
+        "mdns_url": mdns_url,
+        "teacher_lan_url": f"{lan_url}/teacher-login" if lan_url else "",
+        "startup_enabled": startup_enabled,
+        "firewall_open": firewall_open,
+    }
+
+
 @api_view(["GET"])
 @permission_classes([IsNotReportViewer])
 def sync_monitor_view(request):
@@ -1712,6 +1786,7 @@ def sync_monitor_view(request):
     return Response(
         {
             "environment": "CLOUD_VERCEL" if os.getenv("VERCEL") else "LOCAL_CONNECTOR",
+            "network": _get_lan_autorun_info(),
             "metrics": {
                 "device_online": bool(primary_health and primary_health.is_reachable),
                 "worker_running": worker_alive,

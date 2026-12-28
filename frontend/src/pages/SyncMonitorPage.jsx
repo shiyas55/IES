@@ -98,6 +98,12 @@ export default function SyncMonitorPage({ userRole = "VIEWER", refreshKey = 0, o
   }
 
   const m = data?.metrics || {};
+  const net = data?.network || {};
+
+  const copyUrl = (val, label) => {
+    if (!val) return;
+    navigator.clipboard?.writeText(val).then(() => setActionResult(`Copied ${label}: ${val}`)).catch(() => {});
+  };
 
   return (
     <div className="space-y-5">
@@ -110,6 +116,74 @@ export default function SyncMonitorPage({ userRole = "VIEWER", refreshKey = 0, o
       {actionResult && (
         <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-900 font-mono break-all">
           {actionResult}
+        </div>
+      )}
+
+      {data?.environment === "LOCAL_CONNECTOR" && (net.lan_url || net.mdns_url) && (
+        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
+              <Wifi className="w-4 h-4 text-blue-600" />
+              Same-Network Auto-Run & School Wi-Fi Access
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusPill ok={net.startup_enabled} okLabel="Auto-Start Enabled" badLabel="Auto-Start Off" />
+              <StatusPill ok={net.firewall_open} okLabel="Firewall Port 8765 Open" badLabel="Firewall Port Pending" />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+            {net.lan_url && (
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-slate-500">Admin / Office URL</div>
+                  <div className="font-mono font-bold text-slate-900 truncate">{net.lan_url}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => copyUrl(net.lan_url, "Office LAN URL")}
+                  className="px-2 py-1 rounded bg-slate-800 text-white text-[11px] font-semibold shrink-0"
+                >
+                  Copy
+                </button>
+              </div>
+            )}
+            {net.teacher_lan_url && (
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-slate-500">Class Teacher Mobile URL</div>
+                  <div className="font-mono font-bold text-blue-700 truncate">{net.teacher_lan_url}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => copyUrl(net.teacher_lan_url, "Teacher Mobile URL")}
+                  className="px-2 py-1 rounded bg-blue-600 text-white text-[11px] font-semibold shrink-0"
+                >
+                  Copy
+                </button>
+              </div>
+            )}
+            {net.mdns_url && (
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-slate-500">Hostname URL (if IP changes)</div>
+                  <div className="font-mono font-bold text-slate-900 truncate">{net.mdns_url}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => copyUrl(net.mdns_url, "Hostname URL")}
+                  className="px-2 py-1 rounded bg-slate-800 text-white text-[11px] font-semibold shrink-0"
+                >
+                  Copy
+                </button>
+              </div>
+            )}
+          </div>
+          {!net.firewall_open && (
+            <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">
+              To allow phones/PCs on the same Wi-Fi without Windows Firewall blocking port 8765, run{" "}
+              <code className="font-mono font-semibold">install_windows_service.bat</code> once and approve the Windows Admin prompt.
+            </div>
+          )}
         </div>
       )}
 

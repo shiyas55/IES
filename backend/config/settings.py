@@ -156,6 +156,8 @@ CORS_ALLOWED_ORIGIN_REGEXES = [
     r"^http://192\.168\.\d+\.\d+(:\d+)?$",
     r"^http://10\.\d+\.\d+\.\d+(:\d+)?$",
     r"^http://172\.(1[6-9]|2\d|3[01])\.\d+\.\d+(:\d+)?$",
+    r"^http://[a-zA-Z0-9-]+\.local(:\d+)?$",
+    r"^http://[a-zA-Z0-9-]+(:\d+)?$",
 ]
 CSRF_TRUSTED_ORIGINS = [
     origin.strip()
