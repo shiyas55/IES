@@ -140,6 +140,43 @@ class StudentAttendanceStandaloneTests(unittest.TestCase):
         l_res = lambda_handler({"requestContext": {"http": {"method": "GET"}}, "rawPath": "/api/health"})
         self.assertEqual(l_res["statusCode"], 200)
 
+        # 6. Admin Global Adm/Name Search + Mark Remaining Present (preserving ABSENT/LEAVE)
+        sc_adm, _, raw_adm = dispatch_request(
+            "POST",
+            "/api/auth/login",
+            body_bytes=json.dumps({"username": "admin", "password": "Admin@1234"}).encode(),
+            db=self.db,
+        )
+        self.assertEqual(sc_adm, 200)
+        adm_tok = json.loads(raw_adm)["token"]
+
+        sc_q, _, raw_q = dispatch_request(
+            "GET",
+            "/api/students/search",
+            query_string="q=2503",
+            headers={"Authorization": f"Bearer {adm_tok}"},
+            db=self.db,
+        )
+        self.assertEqual(sc_q, 200)
+        q_rows = json.loads(raw_q)["rows"]
+        self.assertEqual(len(q_rows), 1)
+        self.assertEqual(q_rows[0]["student_id"], "s3")
+
+        sc_rem, _, raw_rem = dispatch_request(
+            "POST",
+            "/api/attendance/mark-remaining-present",
+            headers={"Authorization": f"Bearer {adm_tok}"},
+            body_bytes=b"{}",
+            db=self.db,
+        )
+        self.assertEqual(sc_rem, 200)
+        rem_data = json.loads(raw_rem)
+        self.assertEqual(rem_data["marked_present_count"], 1)
+        self.assertEqual(rem_data["summary"]["present"], 1)
+        self.assertEqual(rem_data["summary"]["absent"], 1)
+        self.assertEqual(rem_data["summary"]["leave"], 1)
+        self.assertEqual(rem_data["summary"]["unmarked"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -845,3 +845,376 @@ class StorageAdapter:
                 return {(r["student_id"], r["status_sent"]): dict(r) for r in qrows}
         except Exception:
             return {}
+
+    def search_students(
+        self,
+        user: dict[str, Any],
+        target_date: str,
+        query: str,
+        limit: int = 40,
+    ) -> list[dict[str, Any]]:
+        """Search active students by Admission No, Name, or Roll No across allowed divisions."""
+        q = (query or "").strip()
+        if not q:
+            return []
+        allowed_divs = [d["id"] for c in self.list_classes_for_user(user) for d in c["divisions"]]
+        if not allowed_divs:
+            return []
+
+        like_pat = f"%{q}%"
+        rows: list[dict[str, Any]] = []
+        if self.backend == "postgres":
+            with self._pg() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT s.id::text, s.admission_number, s.full_name, s.roll_number,
+                               c.name, d.name, d.id::text,
+                               s.whatsapp_number, g.guardian_mobile_no, g.father_mobile, g.mother_mobile, g.phone,
+                               COALESCE(g.present_guardian, g.fathers_name, g.mothers_name, ''),
+                               a.status, COALESCE(a.remarks, ''), a.updated_at
+                        FROM students s
+                        LEFT JOIN classes c ON c.id = s.current_class_id
+                        LEFT JOIN divisions d ON d.id = s.division_id
+                        LEFT JOIN student_guardians g ON g.student_id = s.id
+                        LEFT JOIN student_attendance a
+                          ON a.student_id = s.id AND a.attendance_date = %s::date
+                        WHERE s.status = 'ACTIVE'
+                          AND (s.division_id IS NULL OR s.division_id::text = ANY(%s))
+                          AND (
+                            s.admission_number ILIKE %s
+                            OR s.full_name ILIKE %s
+                            OR s.roll_number ILIKE %s
+                          )
+                        ORDER BY
+                          CASE WHEN LOWER(s.admission_number) = LOWER(%s) THEN 0
+                               WHEN s.admission_number ILIKE %s THEN 1
+                               ELSE 2 END,
+                          c.display_order ASC, d.name ASC, s.full_name ASC
+                        LIMIT %s
+                        """,
+                        (target_date, allowed_divs, like_pat, like_pat, like_pat, q, f"{q}%", limit),
+                    )
+                    for r in cur.fetchall():
+                        p_phone = _pick_parent_phone(
+                            {
+                                "whatsapp_number": r[7],
+                                "guardian_mobile_no": r[8],
+                                "father_mobile": r[9],
+                                "mother_mobile": r[10],
+                                "phone": r[11],
+                            }
+                        )
+                        rows.append(
+                            {
+                                "student_id": r[0],
+                                "admission_number": r[1],
+                                "full_name": r[2],
+                                "roll_number": r[3] or "",
+                                "class_name": r[4] or "",
+                                "division_name": r[5] or "",
+                                "division_id": r[6] or "",
+                                "parent_name": r[12] or "",
+                                "parent_phone": p_phone,
+                                "status": r[13] or "UNMARKED",
+                                "remarks": r[14] or "",
+                                "updated_at": r[15].isoformat() if r[15] else "",
+                            }
+                        )
+        elif self.backend == "dynamodb":
+            from boto3.dynamodb.conditions import Key
+
+            allowed_set = set(allowed_divs)
+            ql = q.lower()
+            stu_scan = self._ddb_table("students").scan().get("Items", [])
+            att_items = self._ddb_table("attendance").query(
+                KeyConditionExpression=Key("attendance_date").eq(target_date)
+            ).get("Items", [])
+            att_map = {a["student_id"]: a for a in att_items}
+            for s in stu_scan:
+                if s.get("status", "ACTIVE") != "ACTIVE":
+                    continue
+                if s.get("division_id") and s["division_id"] not in allowed_set:
+                    continue
+                adm = str(s.get("admission_number", "")).lower()
+                nm = str(s.get("full_name", "")).lower()
+                rl = str(s.get("roll_number", "")).lower()
+                if ql in adm or ql in nm or ql in rl:
+                    att = att_map.get(s["student_id"], {})
+                    rows.append(
+                        {
+                            "student_id": s["student_id"],
+                            "admission_number": s.get("admission_number", ""),
+                            "full_name": s.get("full_name", ""),
+                            "roll_number": s.get("roll_number", ""),
+                            "class_name": s.get("class_name", ""),
+                            "division_name": s.get("division_name", ""),
+                            "division_id": s.get("division_id", ""),
+                            "parent_name": s.get("parent_name", ""),
+                            "parent_phone": s.get("parent_phone", ""),
+                            "status": att.get("status", "UNMARKED"),
+                            "remarks": att.get("remarks", ""),
+                            "updated_at": att.get("updated_at", ""),
+                        }
+                    )
+            rows.sort(key=lambda x: (0 if x["admission_number"].lower() == ql else 1, x["full_name"]))
+            rows = rows[:limit]
+        else:
+            with self._sqlite() as conn:
+                placeholders = ",".join("?" for _ in allowed_divs)
+                qrows = conn.execute(
+                    f"""
+                    SELECT s.id, s.admission_number, s.full_name, s.roll_number,
+                           c.name AS class_name, d.name AS division_name, d.id AS division_id,
+                           s.parent_name, s.parent_phone,
+                           a.status AS att_status, COALESCE(a.remarks, '') AS remarks,
+                           COALESCE(a.updated_at, '') AS updated_at
+                    FROM sa_students s
+                    LEFT JOIN sa_classes c ON c.id = s.current_class_id
+                    LEFT JOIN sa_divisions d ON d.id = s.division_id
+                    LEFT JOIN sa_attendance a ON a.student_id = s.id AND a.attendance_date = ?
+                    WHERE s.status = 'ACTIVE'
+                      AND (s.division_id = '' OR s.division_id IN ({placeholders}))
+                      AND (
+                        LOWER(s.admission_number) LIKE LOWER(?)
+                        OR LOWER(s.full_name) LIKE LOWER(?)
+                        OR LOWER(s.roll_number) LIKE LOWER(?)
+                      )
+                    ORDER BY CASE WHEN LOWER(s.admission_number) = LOWER(?) THEN 0 ELSE 1 END,
+                             d.name ASC, s.full_name ASC
+                    LIMIT ?
+                    """,
+                    (target_date, *allowed_divs, like_pat, like_pat, like_pat, q, limit),
+                ).fetchall()
+                for r in qrows:
+                    rows.append(
+                        {
+                            "student_id": r["id"],
+                            "admission_number": r["admission_number"],
+                            "full_name": r["full_name"],
+                            "roll_number": r["roll_number"] or "",
+                            "class_name": r["class_name"] or "",
+                            "division_name": r["division_name"] or "",
+                            "division_id": r["division_id"] or "",
+                            "parent_name": r["parent_name"] or "",
+                            "parent_phone": r["parent_phone"] or "",
+                            "status": r["att_status"] or "UNMARKED",
+                            "remarks": r["remarks"] or "",
+                            "updated_at": r["updated_at"] or "",
+                        }
+                    )
+
+        wa_map = self.get_local_wa_status_map(target_date)
+        for row in rows:
+            info = wa_map.get((row["student_id"], row["status"]))
+            row["whatsapp_status"] = info["delivery_status"] if info else ""
+        return rows
+
+    def get_school_summary(self, user: dict[str, Any], target_date: str) -> dict[str, Any]:
+        """Return Present / Absent / Leave / Unmarked totals across all allowed divisions."""
+        allowed_divs = [d["id"] for c in self.list_classes_for_user(user) for d in c["divisions"]]
+        if not allowed_divs:
+            return {"date": target_date, "total": 0, "present": 0, "absent": 0, "leave": 0, "unmarked": 0}
+
+        present = absent = leave = unmarked = total = 0
+        if self.backend == "postgres":
+            with self._pg() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT COALESCE(a.status, 'UNMARKED') AS st, count(*)
+                        FROM students s
+                        LEFT JOIN student_attendance a
+                          ON a.student_id = s.id AND a.attendance_date = %s::date
+                        WHERE s.status = 'ACTIVE'
+                          AND (s.division_id IS NULL OR s.division_id::text = ANY(%s))
+                        GROUP BY COALESCE(a.status, 'UNMARKED')
+                        """,
+                        (target_date, allowed_divs),
+                    )
+                    for st, cnt in cur.fetchall():
+                        c_i = int(cnt)
+                        total += c_i
+                        if st in {"PRESENT", "LATE"}:
+                            present += c_i
+                        elif st == "ABSENT":
+                            absent += c_i
+                        elif st == "LEAVE":
+                            leave += c_i
+                        else:
+                            unmarked += c_i
+        elif self.backend == "dynamodb":
+            from boto3.dynamodb.conditions import Key
+
+            allowed_set = set(allowed_divs)
+            stu_scan = self._ddb_table("students").scan().get("Items", [])
+            att_items = self._ddb_table("attendance").query(
+                KeyConditionExpression=Key("attendance_date").eq(target_date)
+            ).get("Items", [])
+            att_map = {a["student_id"]: a.get("status", "UNMARKED") for a in att_items}
+            for s in stu_scan:
+                if s.get("status", "ACTIVE") != "ACTIVE":
+                    continue
+                if s.get("division_id") and s["division_id"] not in allowed_set:
+                    continue
+                total += 1
+                st = att_map.get(s["student_id"], "UNMARKED")
+                if st in {"PRESENT", "LATE"}:
+                    present += 1
+                elif st == "ABSENT":
+                    absent += 1
+                elif st == "LEAVE":
+                    leave += 1
+                else:
+                    unmarked += 1
+        else:
+            with self._sqlite() as conn:
+                placeholders = ",".join("?" for _ in allowed_divs)
+                qrows = conn.execute(
+                    f"""
+                    SELECT COALESCE(a.status, 'UNMARKED') AS st, count(*) AS cnt
+                    FROM sa_students s
+                    LEFT JOIN sa_attendance a ON a.student_id = s.id AND a.attendance_date = ?
+                    WHERE s.status = 'ACTIVE'
+                      AND (s.division_id = '' OR s.division_id IN ({placeholders}))
+                    GROUP BY COALESCE(a.status, 'UNMARKED')
+                    """,
+                    (target_date, *allowed_divs),
+                ).fetchall()
+                for r in qrows:
+                    c_i = int(r["cnt"])
+                    total += c_i
+                    st = r["st"]
+                    if st in {"PRESENT", "LATE"}:
+                        present += c_i
+                    elif st == "ABSENT":
+                        absent += c_i
+                    elif st == "LEAVE":
+                        leave += c_i
+                    else:
+                        unmarked += c_i
+
+        return {
+            "date": target_date,
+            "total": total,
+            "present": present,
+            "absent": absent,
+            "leave": leave,
+            "unmarked": unmarked,
+        }
+
+    def mark_remaining_present(
+        self,
+        user: dict[str, Any],
+        target_date: str,
+        division_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Mark every UNMARKED active student PRESENT without overwriting existing Absent/Leave marks."""
+        allowed_divs = [d["id"] for c in self.list_classes_for_user(user) for d in c["divisions"]]
+        if not allowed_divs:
+            raise PermissionError("No assigned class found.")
+
+        if division_id:
+            if division_id not in allowed_divs:
+                raise PermissionError("You can only mark your assigned class.")
+            target_divs = [division_id]
+        else:
+            target_divs = allowed_divs
+
+        marked_count = 0
+        now_iso = _now_iso()
+
+        if self.backend == "postgres":
+            with self._pg() as conn:
+                with conn.cursor() as cur:
+                    marked_id = int(user["id"]) if str(user.get("id", "")).isdigit() else None
+                    cur.execute(
+                        """
+                        INSERT INTO student_attendance
+                          (id, student_id, attendance_date, school_class_id, division_id,
+                           status, remarks, marked_by_id, marked_by_username, whatsapp_queued,
+                           created_at, updated_at)
+                        SELECT md5(s.id::text || ':' || %s)::uuid,
+                               s.id, %s::date, s.current_class_id, s.division_id,
+                               'PRESENT', '', %s, %s, FALSE, NOW(), NOW()
+                        FROM students s
+                        WHERE s.status = 'ACTIVE'
+                          AND (s.division_id IS NULL OR s.division_id::text = ANY(%s))
+                        ON CONFLICT (student_id, attendance_date) DO NOTHING
+                        """,
+                        (target_date, target_date, marked_id, user["username"], target_divs),
+                    )
+                    marked_count = int(cur.rowcount or 0)
+                conn.commit()
+        elif self.backend == "dynamodb":
+            from boto3.dynamodb.conditions import Key
+
+            t_set = set(target_divs)
+            stu_scan = self._ddb_table("students").scan().get("Items", [])
+            att_items = self._ddb_table("attendance").query(
+                KeyConditionExpression=Key("attendance_date").eq(target_date)
+            ).get("Items", [])
+            existing = {a["student_id"] for a in att_items}
+            tbl = self._ddb_table("attendance")
+            with tbl.batch_writer() as batch:
+                for s in stu_scan:
+                    if s.get("status", "ACTIVE") != "ACTIVE":
+                        continue
+                    if s.get("division_id") and s["division_id"] not in t_set:
+                        continue
+                    if s["student_id"] in existing:
+                        continue
+                    batch.put_item(
+                        Item={
+                            "attendance_date": target_date,
+                            "student_id": s["student_id"],
+                            "status": "PRESENT",
+                            "remarks": "",
+                            "marked_by_username": user["username"],
+                            "whatsapp_queued": False,
+                            "updated_at": now_iso,
+                        }
+                    )
+                    marked_count += 1
+        else:
+            with self._sqlite() as conn:
+                placeholders = ",".join("?" for _ in target_divs)
+                candidates = conn.execute(
+                    f"""
+                    SELECT s.id, s.current_class_id, s.division_id
+                    FROM sa_students s
+                    LEFT JOIN sa_attendance a ON a.student_id = s.id AND a.attendance_date = ?
+                    WHERE s.status = 'ACTIVE'
+                      AND (s.division_id = '' OR s.division_id IN ({placeholders}))
+                      AND a.id IS NULL
+                    """,
+                    (target_date, *target_divs),
+                ).fetchall()
+                for c_row in candidates:
+                    conn.execute(
+                        """
+                        INSERT INTO sa_attendance
+                          (id, student_id, attendance_date, school_class_id, division_id,
+                           status, remarks, marked_by_id, marked_by_username, whatsapp_queued, updated_at)
+                        VALUES (?, ?, ?, ?, ?, 'PRESENT', '', ?, ?, 0, ?)
+                        ON CONFLICT(student_id, attendance_date) DO NOTHING
+                        """,
+                        (
+                            str(uuid.uuid4()),
+                            c_row["id"],
+                            target_date,
+                            c_row["current_class_id"],
+                            c_row["division_id"],
+                            str(user["id"]),
+                            user["username"],
+                            now_iso,
+                        ),
+                    )
+                    marked_count += 1
+                conn.commit()
+
+        return {
+            "date": target_date,
+            "marked_present_count": marked_count,
+            "summary": self.get_school_summary(user, target_date),
+        }

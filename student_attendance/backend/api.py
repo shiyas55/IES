@@ -164,4 +164,29 @@ def dispatch_request(
         rows = db.list_absentees(user=user, target_date=target_date)
         return _json_response(200, {"date": target_date, "count": len(rows), "rows": rows})
 
+    if norm_path == "/api/students/search" and method == "GET":
+        target_date = qs.get("date") or _local_today_iso()
+        if user["role"] == "TEACHER":
+            target_date = _local_today_iso()
+        q = qs.get("q") or ""
+        rows = db.search_students(user=user, target_date=target_date, query=q)
+        return _json_response(200, {"date": target_date, "query": q, "rows": rows})
+
+    if norm_path == "/api/summary" and method == "GET":
+        target_date = qs.get("date") or _local_today_iso()
+        if user["role"] == "TEACHER":
+            target_date = _local_today_iso()
+        return _json_response(200, db.get_school_summary(user=user, target_date=target_date))
+
+    if norm_path == "/api/attendance/mark-remaining-present" and method == "POST":
+        target_date = str(body_data.get("date") or _local_today_iso())
+        if user["role"] == "TEACHER":
+            target_date = _local_today_iso()
+        div_id = str(body_data.get("division_id") or "").strip() or None
+        try:
+            res = db.mark_remaining_present(user=user, target_date=target_date, division_id=div_id)
+            return _json_response(200, {"ok": True, **res})
+        except PermissionError as exc:
+            return _json_response(403, {"detail": str(exc)})
+
     return _json_response(404, {"detail": f"Route not found: {method} {norm_path}"})

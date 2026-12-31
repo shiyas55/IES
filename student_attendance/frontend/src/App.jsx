@@ -106,9 +106,14 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [saveState, setSaveState] = useState("SAVED"); // SAVED | SAVING | OFFLINE_QUEUED
   const [pendingQueueCount, setPendingQueueCount] = useState(() => loadOfflineQueue().length);
-  const [tab, setTab] = useState("mark"); // mark | absentees
+  const [tab, setTab] = useState("mark"); // quick | mark | absentees
   const [filter, setFilter] = useState("ALL"); // ALL | UNMARKED | ABSENT | LEAVE | PRESENT
   const [search, setSearch] = useState("");
+  const [globalQuery, setGlobalQuery] = useState("");
+  const [globalResults, setGlobalResults] = useState([]);
+  const [searchingGlobal, setSearchingGlobal] = useState(false);
+  const [schoolSummary, setSchoolSummary] = useState(null);
+  const [markingSchool, setMarkingSchool] = useState(false);
   const [toast, setToast] = useState("");
 
   useEffect(() => {
@@ -142,6 +147,9 @@ export default function App() {
       .then((res) => {
         setUser(res.user);
         setClasses(res.classes || []);
+        if (res.user?.role && res.user.role !== "TEACHER") {
+          setTab("quick");
+        }
         if (!divisionId && res.classes?.[0]?.divisions?.[0]?.id) {
           setDivisionId(res.classes[0].divisions[0].id);
         }
@@ -178,12 +186,35 @@ export default function App() {
       .catch(() => {});
   }, [user, activeDate]);
 
+  const loadSchoolSummary = useCallback(() => {
+    if (!user) return;
+    apiCall(`/api/summary?date=${activeDate}`)
+      .then(setSchoolSummary)
+      .catch(() => {});
+  }, [user, activeDate]);
+
   useEffect(() => {
     if (user) {
       loadSheet();
       loadAbsentees();
+      loadSchoolSummary();
     }
-  }, [user, loadSheet, loadAbsentees]);
+  }, [user, loadSheet, loadAbsentees, loadSchoolSummary]);
+
+  useEffect(() => {
+    if (!user || !globalQuery.trim()) {
+      setGlobalResults([]);
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setSearchingGlobal(true);
+      apiCall(`/api/students/search?date=${activeDate}&q=${encodeURIComponent(globalQuery.trim())}`)
+        .then((res) => setGlobalResults(res.rows || []))
+        .catch(() => setGlobalResults([]))
+        .finally(() => setSearchingGlobal(false));
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [user, activeDate, globalQuery]);
 
   // Flush queued offline attendance taps automatically when back online
   const flushOfflineQueue = useCallback(async () => {
@@ -239,6 +270,7 @@ export default function App() {
       setSession(res.token, res.user);
       setUser(res.user);
       setClasses(res.classes || []);
+      setTab(res.user?.role && res.user.role !== "TEACHER" ? "quick" : "mark");
       const firstDiv = res.classes?.[0]?.divisions?.[0]?.id || "";
       setDivisionId(firstDiv);
       setPassword("");
@@ -257,23 +289,25 @@ export default function App() {
   };
 
   const handleMarkLive = async (studentId, nextStatus, remarksOverride = null) => {
-    const existing = rows.find((r) => r.student_id === studentId);
+    const existing =
+      rows.find((r) => r.student_id === studentId) ||
+      globalResults.find((r) => r.student_id === studentId);
     const remarks = remarksOverride !== null ? remarksOverride : existing?.remarks || "";
 
-    setRows((prev) =>
-      prev.map((r) =>
-        r.student_id === studentId
-          ? {
-              ...r,
-              status: nextStatus,
-              remarks,
-              whatsapp_queued: nextStatus === "ABSENT" || nextStatus === "LEAVE",
-              whatsapp_status:
-                nextStatus === "ABSENT" || nextStatus === "LEAVE" ? "QUEUED_FOR_PC" : "",
-            }
-          : r
-      )
-    );
+    const patchRow = (r) =>
+      r.student_id === studentId
+        ? {
+            ...r,
+            status: nextStatus,
+            remarks,
+            whatsapp_queued: nextStatus === "ABSENT" || nextStatus === "LEAVE",
+            whatsapp_status:
+              nextStatus === "ABSENT" || nextStatus === "LEAVE" ? "QUEUED_FOR_PC" : "",
+          }
+        : r;
+
+    setRows((prev) => prev.map(patchRow));
+    setGlobalResults((prev) => prev.map(patchRow));
     setSaveState("SAVING");
     try {
       await apiCall("/api/attendance/mark-live", {
@@ -286,6 +320,7 @@ export default function App() {
         }),
       });
       setSaveState("SAVED");
+      loadSchoolSummary();
       if (nextStatus === "ABSENT" || nextStatus === "LEAVE") {
         showToast(
           `${existing?.full_name || "Student"} marked ${nextStatus} — auto-saved & Parent WhatsApp queued on school PC.`
@@ -327,6 +362,40 @@ export default function App() {
       showToast(`Marked ${targets.length} remaining student(s) Present.`);
     } catch {
       setSaveState("OFFLINE_QUEUED");
+    }
+  };
+
+  const handleMarkAllSchoolPresent = async () => {
+    const pendingCnt = schoolSummary?.unmarked ?? 0;
+    if (
+      !window.confirm(
+        `Mark all ${pendingCnt} remaining pending students PRESENT for ${activeDate}? Existing Absent/Leave marks will NOT change.`
+      )
+    ) {
+      return;
+    }
+    setMarkingSchool(true);
+    setSaveState("SAVING");
+    try {
+      const res = await apiCall("/api/attendance/mark-remaining-present", {
+        method: "POST",
+        body: JSON.stringify({ date: activeDate }),
+      });
+      setSchoolSummary(res.summary || null);
+      setSaveState("SAVED");
+      loadSheet();
+      loadAbsentees();
+      if (globalQuery.trim()) {
+        apiCall(`/api/students/search?date=${activeDate}&q=${encodeURIComponent(globalQuery.trim())}`)
+          .then((sres) => setGlobalResults(sres.rows || []))
+          .catch(() => {});
+      }
+      showToast(`Marked ${res.marked_present_count || 0} pending students Present across school!`);
+    } catch (err) {
+      setSaveState("OFFLINE_QUEUED");
+      showToast(err.message || "Failed to mark remaining present.");
+    } finally {
+      setMarkingSchool(false);
     }
   };
 
@@ -550,21 +619,32 @@ export default function App() {
             />
           )}
           <div className="flex bg-white/15 rounded-xl p-0.5 text-xs font-bold ml-auto shrink-0">
+            {user.role !== "TEACHER" && (
+              <button
+                type="button"
+                onClick={() => setTab("quick")}
+                className={`px-2.5 py-1 rounded-lg ${
+                  tab === "quick" ? "bg-white text-[#0a235a]" : "text-white/90"
+                }`}
+              >
+                Quick Mark
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setTab("mark")}
-              className={`px-3 py-1 rounded-lg ${tab === "mark" ? "bg-white text-[#0a235a]" : "text-white/90"}`}
+              className={`px-2.5 py-1 rounded-lg ${tab === "mark" ? "bg-white text-[#0a235a]" : "text-white/90"}`}
             >
-              Mark ({summary.total})
+              Class ({summary.total})
             </button>
             <button
               type="button"
               onClick={() => setTab("absentees")}
-              className={`px-3 py-1 rounded-lg ${
+              className={`px-2.5 py-1 rounded-lg ${
                 tab === "absentees" ? "bg-white text-[#0a235a]" : "text-white/90"
               }`}
             >
-              Abs/Leave ({absentees.length})
+              Abs ({absentees.length})
             </button>
           </div>
         </div>
@@ -582,23 +662,175 @@ export default function App() {
         <div className="grid grid-cols-4 gap-2 text-center">
           <div className="bg-white rounded-2xl p-2 border border-slate-200 shadow-2xs">
             <div className="text-[10px] font-bold uppercase text-slate-400">Present</div>
-            <div className="text-lg font-extrabold text-emerald-600">{summary.present}</div>
+            <div className="text-lg font-extrabold text-emerald-600">
+              {tab === "quick" && schoolSummary ? schoolSummary.present : summary.present}
+            </div>
           </div>
           <div className="bg-white rounded-2xl p-2 border border-slate-200 shadow-2xs">
             <div className="text-[10px] font-bold uppercase text-slate-400">Absent</div>
-            <div className="text-lg font-extrabold text-rose-600">{summary.absent}</div>
+            <div className="text-lg font-extrabold text-rose-600">
+              {tab === "quick" && schoolSummary ? schoolSummary.absent : summary.absent}
+            </div>
           </div>
           <div className="bg-white rounded-2xl p-2 border border-slate-200 shadow-2xs">
             <div className="text-[10px] font-bold uppercase text-slate-400">Leave</div>
-            <div className="text-lg font-extrabold text-amber-600">{summary.leave}</div>
+            <div className="text-lg font-extrabold text-amber-600">
+              {tab === "quick" && schoolSummary ? schoolSummary.leave : summary.leave}
+            </div>
           </div>
           <div className="bg-white rounded-2xl p-2 border border-slate-200 shadow-2xs">
             <div className="text-[10px] font-bold uppercase text-slate-400">Pending</div>
-            <div className="text-lg font-extrabold text-slate-700">{summary.unmarked}</div>
+            <div className="text-lg font-extrabold text-slate-700">
+              {tab === "quick" && schoolSummary ? schoolSummary.unmarked : summary.unmarked}
+            </div>
           </div>
         </div>
 
-        {tab === "mark" ? (
+        {tab === "quick" ? (
+          <div className="space-y-3">
+            {/* Whole-School Morning Send Present Card */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-2xs space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-extrabold text-slate-900">
+                    Morning Quick Absent &amp; Send Present
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    1. Search Adm No or Name below to mark Absent/Leave · 2. Send Present for all remaining students.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={markingSchool}
+                onClick={handleMarkAllSchoolPresent}
+                className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-extrabold text-xs shadow-sm flex items-center justify-center gap-2 active:scale-[0.99]"
+              >
+                <Check className="w-4 h-4" />
+                {markingSchool
+                  ? "Marking All Pending Present..."
+                  : `Send Present for Remaining (${schoolSummary?.unmarked ?? 0} Pending Students)`}
+              </button>
+            </div>
+
+            {/* Global Admission No / Name Search */}
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+              <input
+                type="text"
+                autoFocus
+                value={globalQuery}
+                onChange={(e) => setGlobalQuery(e.target.value)}
+                placeholder="Type Admission No (e.g. 2520) or Student Name..."
+                className="w-full pl-10 pr-3 py-3 rounded-2xl bg-white border-2 border-blue-200 text-sm font-medium shadow-2xs focus:outline-none focus:border-blue-600"
+              />
+            </div>
+
+            {searchingGlobal && (
+              <div className="text-center text-xs text-slate-500 py-2">Searching all classes...</div>
+            )}
+
+            <div className="space-y-2.5">
+              {globalResults.map((stu) => {
+                const isPresent = stu.status === "PRESENT" || stu.status === "LATE";
+                const isAbsent = stu.status === "ABSENT";
+                const isLeave = stu.status === "LEAVE";
+                return (
+                  <div
+                    key={stu.student_id}
+                    className={`bg-white rounded-2xl border p-3 shadow-2xs ${
+                      isAbsent
+                        ? "border-rose-300 bg-rose-50/40"
+                        : isLeave
+                        ? "border-amber-300 bg-amber-50/40"
+                        : isPresent
+                        ? "border-emerald-200"
+                        : "border-slate-200"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2 mb-2.5">
+                      <div className="min-w-0">
+                        <div className="text-[15px] font-extrabold text-slate-900">
+                          {stu.full_name}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-2">
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 font-bold text-slate-700">
+                            {stu.division_name || stu.class_name}
+                          </span>
+                          <span>Adm {stu.admission_number}</span>
+                          {stu.parent_phone && <span>• {stu.parent_phone}</span>}
+                        </div>
+                      </div>
+                      {(isAbsent || isLeave) && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-100 text-blue-800 shrink-0">
+                          {stu.whatsapp_status === "SENT" ? "WA Sent" : "PC Auto-WA"}
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleMarkLive(stu.student_id, "PRESENT")}
+                        className={`min-h-[44px] rounded-xl font-bold text-xs flex items-center justify-center gap-1 border active:scale-95 ${
+                          isPresent
+                            ? "bg-emerald-600 text-white border-emerald-600"
+                            : "bg-slate-50 text-slate-700 border-slate-200"
+                        }`}
+                      >
+                        <UserCheck className="w-4 h-4" /> Present
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleMarkLive(stu.student_id, "ABSENT")}
+                        className={`min-h-[44px] rounded-xl font-bold text-xs flex items-center justify-center gap-1 border active:scale-95 ${
+                          isAbsent
+                            ? "bg-rose-600 text-white border-rose-600"
+                            : "bg-slate-50 text-slate-700 border-slate-200"
+                        }`}
+                      >
+                        <UserX className="w-4 h-4" /> Absent
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleMarkLive(stu.student_id, "LEAVE")}
+                        className={`min-h-[44px] rounded-xl font-bold text-xs flex items-center justify-center gap-1 border active:scale-95 ${
+                          isLeave
+                            ? "bg-amber-500 text-white border-amber-500"
+                            : "bg-slate-50 text-slate-700 border-slate-200"
+                        }`}
+                      >
+                        <CalendarClock className="w-4 h-4" /> Leave
+                      </button>
+                    </div>
+                    {isLeave && (
+                      <input
+                        type="text"
+                        defaultValue={stu.remarks || ""}
+                        onBlur={(e) => {
+                          if (e.target.value !== (stu.remarks || "")) {
+                            handleMarkLive(stu.student_id, "LEAVE", e.target.value);
+                          }
+                        }}
+                        placeholder="Optional leave reason (auto-saves)..."
+                        className="mt-2 w-full px-3 py-1.5 rounded-xl border border-amber-200 bg-white text-xs focus:outline-none"
+                      />
+                    )}
+                  </div>
+                );
+              })}
+              {globalQuery.trim() && !searchingGlobal && globalResults.length === 0 && (
+                <div className="bg-white rounded-2xl border border-slate-200 p-6 text-center text-xs text-slate-500">
+                  No student found matching &ldquo;{globalQuery}&rdquo;.
+                </div>
+              )}
+              {!globalQuery.trim() && (
+                <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
+                  Search any Admission No or Student Name above to quickly mark Absent or Leave, or switch to the <b>Class</b> tab to mark a division row by row.
+                </div>
+              )}
+            </div>
+          </div>
+        ) : tab === "mark" ? (
           <>
             {/* Search & Quick Filter */}
             <div className="space-y-2">
