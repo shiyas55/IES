@@ -636,8 +636,10 @@ def student_attendance_list_view(request):
         except ValueError:
             target_date = timezone.localdate()
 
-    class_id = request.query_params.get("class_id")
-    division_id = request.query_params.get("division_id")
+    class_id = (request.query_params.get("class_id") or "").strip()
+    if class_id.upper() == "ALL":
+        class_id = ""
+    division_id = (request.query_params.get("division_id") or "").strip()
 
     students_qs = Student.objects.filter(status=Student.STATUS_ACTIVE).select_related(
         "current_class", "division", "guardian"
@@ -652,7 +654,9 @@ def student_attendance_list_view(request):
     if division_id:
         students_qs = students_qs.filter(division_id=division_id)
 
-    students = list(students_qs.order_by("full_name", "admission_number")[:500])
+    students = list(
+        students_qs.order_by("current_class__display_order", "division__name", "full_name", "admission_number")[:1500]
+    )
     existing_map = {
         str(rec.student_id): rec
         for rec in StudentAttendance.objects.filter(
@@ -1073,6 +1077,110 @@ def sync_student_attendance_now_view(request):
     """Trigger immediate bidirectional StudentAttendance sync between local SQLite and Supabase."""
     res = _try_sync_student_attendance_cloud(days_back=7)
     return Response(res)
+
+
+@api_view(["GET"])
+@permission_classes([IsStudentAdmin])
+def check_student_whatsapp_numbers_view(request):
+    """Audit all active students' WhatsApp numbers for format issues and optional live WhatsApp registration."""
+    import requests as _requests
+    from attendance.models import WhatsAppConfig
+    from attendance.services.whatsapp_service import resolve_bridge_url
+
+    verify_bridge = str(request.query_params.get("verify_bridge") or "").lower() in {"1", "true", "yes"}
+    stus = list(
+        Student.objects.filter(status=Student.STATUS_ACTIVE)
+        .select_related("current_class", "division", "guardian")
+        .order_by("current_class__display_order", "division__name", "full_name")
+    )
+
+    valid_indian = 0
+    international_count = 0
+    missing_count = 0
+    invalid_count = 0
+    issues: list[dict] = []
+    normalized_map: list[tuple[Student, str, str]] = []
+
+    for s in stus:
+        raw, wa_phone = _student_wa_phone(s)
+        cls_label = f"{s.current_class.name if s.current_class else ''} {s.division.name if s.division else ''}".strip()
+        if not raw:
+            missing_count += 1
+            issues.append({
+                "student_id": str(s.id),
+                "admission_number": s.admission_number,
+                "full_name": s.full_name,
+                "class_label": cls_label,
+                "raw_phone": "",
+                "wa_phone": "",
+                "issue": "MISSING",
+                "detail": "No parent phone number stored",
+            })
+            continue
+
+        if len(wa_phone) == 12 and wa_phone.startswith("91") and wa_phone[2] in "6789":
+            valid_indian += 1
+            normalized_map.append((s, raw, wa_phone))
+        elif 11 <= len(wa_phone) <= 15 and not wa_phone.startswith("91"):
+            international_count += 1
+            normalized_map.append((s, raw, wa_phone))
+        else:
+            invalid_count += 1
+            issues.append({
+                "student_id": str(s.id),
+                "admission_number": s.admission_number,
+                "full_name": s.full_name,
+                "class_label": cls_label,
+                "raw_phone": raw,
+                "wa_phone": wa_phone,
+                "issue": "INVALID_FORMAT",
+                "detail": f"Unexpected length ({len(wa_phone)} digits: {raw})",
+            })
+
+    bridge_checked = False
+    bridge_error = ""
+    not_on_whatsapp_count = 0
+    if verify_bridge and not os.getenv("VERCEL") and normalized_map:
+        try:
+            cfg = WhatsAppConfig.get_solo()
+            url = f"{resolve_bridge_url(cfg)}/check-numbers"
+            phones = [w for _, _, w in normalized_map]
+            resp = _requests.post(url, json={"phones": phones}, timeout=30)
+            data = resp.json() if resp.content else {}
+            if resp.status_code == 200 and data.get("ok"):
+                bridge_checked = True
+                res_map = data.get("results") or {}
+                for s, raw, wa_phone in normalized_map:
+                    if res_map.get(wa_phone) is False:
+                        not_on_whatsapp_count += 1
+                        cls_label = f"{s.current_class.name if s.current_class else ''} {s.division.name if s.division else ''}".strip()
+                        issues.append({
+                            "student_id": str(s.id),
+                            "admission_number": s.admission_number,
+                            "full_name": s.full_name,
+                            "class_label": cls_label,
+                            "raw_phone": raw,
+                            "wa_phone": wa_phone,
+                            "issue": "NOT_ON_WHATSAPP",
+                            "detail": f"+{wa_phone} is not registered on WhatsApp",
+                        })
+            else:
+                bridge_error = str(data.get("error") or f"Bridge HTTP {resp.status_code}")
+        except Exception as exc:
+            bridge_error = str(exc)
+
+    return Response({
+        "total": len(stus),
+        "valid_format_count": valid_indian + international_count,
+        "valid_indian_count": valid_indian,
+        "international_count": international_count,
+        "missing_count": missing_count,
+        "invalid_count": invalid_count,
+        "bridge_checked": bridge_checked,
+        "bridge_error": bridge_error,
+        "not_on_whatsapp_count": not_on_whatsapp_count,
+        "issues": issues,
+    })
 
 
 from students.services.photo_service import (

@@ -46,12 +46,18 @@ export default function StudentAttendancePage({ userRole }) {
   const [absentClassFilter, setAbsentClassFilter] = useState("");
   const [sendingWaId, setSendingWaId] = useState("");
   const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [waCheckReport, setWaCheckReport] = useState(null);
+  const [waChecking, setWaChecking] = useState(false);
+  const [fixPhoneDrafts, setFixPhoneDrafts] = useState({});
+  const [savingFixId, setSavingFixId] = useState("");
 
   useEffect(() => {
     studentsApi.classes().then((cls) => {
       const list = cls || [];
       setClasses(list);
-      if (list.length && !classId) {
+      if (!isTeacher) {
+        setClassId("ALL");
+      } else if (list.length && !classId) {
         setClassId(list[0].id);
         if (list[0].divisions?.length === 1) {
           setDivisionId(list[0].divisions[0].id);
@@ -66,7 +72,11 @@ export default function StudentAttendancePage({ userRole }) {
     if (!classId) return;
     setLoading(true);
     studentsApi
-      .attendanceList({ date: activeDate, class_id: classId, division_id: divisionId })
+      .attendanceList({
+        date: activeDate,
+        class_id: classId === "ALL" ? "" : classId,
+        division_id: classId === "ALL" ? "" : divisionId,
+      })
       .then((res) =>
         setRows(
           (res.rows || []).map((r) => ({
@@ -174,6 +184,34 @@ export default function StudentAttendancePage({ userRole }) {
       alert(err.message);
     } finally {
       setSendingWaId("");
+    }
+  };
+
+  const handleCheckWhatsAppNumbers = async (verifyBridge = false) => {
+    setWaChecking(true);
+    try {
+      const res = await studentsApi.checkWhatsAppNumbers(verifyBridge);
+      setWaCheckReport(res);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setWaChecking(false);
+    }
+  };
+
+  const handleFixStudentPhone = async (studentId) => {
+    const val = (fixPhoneDrafts[studentId] || "").trim();
+    if (!val) return;
+    setSavingFixId(studentId);
+    try {
+      await studentsApi.update(studentId, { whatsapp_number: val });
+      setMsg("Updated student WhatsApp number.");
+      await handleCheckWhatsAppNumbers(false);
+      loadList();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSavingFixId("");
     }
   };
 
@@ -350,9 +388,79 @@ export default function StudentAttendancePage({ userRole }) {
               <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? "animate-spin" : ""}`} />
               <span>{cloudSyncing ? "Syncing..." : "Sync Supabase Now"}</span>
             </button>
+            {userRole === "ADMIN" && (
+              <button
+                type="button"
+                disabled={waChecking}
+                onClick={() => handleCheckWhatsAppNumbers(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-semibold text-emerald-800 shadow-2xs"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>{waChecking ? "Checking WA..." : "Check WA Numbers"}</span>
+              </button>
+            )}
           </div>
         )}
       </div>
+      )}
+
+      {!isTeacher && waCheckReport && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-bold text-slate-900">
+              Student WhatsApp Number Check ({waCheckReport.valid_format_count}/{waCheckReport.total} Valid Format
+              {waCheckReport.bridge_checked
+                ? ` · ${waCheckReport.not_on_whatsapp_count} Not on WhatsApp`
+                : ""})
+            </div>
+            <button
+              type="button"
+              onClick={() => setWaCheckReport(null)}
+              className="text-slate-500 hover:text-slate-800 font-semibold"
+            >
+              Close
+            </button>
+          </div>
+          {waCheckReport.bridge_error && (
+            <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-800">
+              Live WhatsApp registration check skipped ({waCheckReport.bridge_error}). Format audit still completed.
+            </div>
+          )}
+          {waCheckReport.issues?.length === 0 ? (
+            <div className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold">
+              All {waCheckReport.total} student WhatsApp numbers look valid!
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg max-h-64 overflow-y-auto">
+              {waCheckReport.issues.map((iss) => (
+                <div key={`${iss.student_id}_${iss.issue}`} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-bold text-slate-900">{iss.full_name}</span>{" "}
+                    <span className="text-slate-500 font-mono">({iss.admission_number} · {iss.class_label})</span>
+                    <div className="text-[11px] text-rose-700 font-medium">{iss.detail}</div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={fixPhoneDrafts[iss.student_id] ?? iss.raw_phone}
+                      onChange={(e) => setFixPhoneDrafts((p) => ({ ...p, [iss.student_id]: e.target.value }))}
+                      placeholder="10-digit WhatsApp no."
+                      className="px-2 py-1 border border-slate-300 rounded text-xs font-mono w-36"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingFixId === iss.student_id}
+                      onClick={() => handleFixStudentPhone(iss.student_id)}
+                      className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-semibold"
+                    >
+                      {savingFixId === iss.student_id ? "Saving..." : "Save"}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       )}
 
       {!isTeacher && activeTab === "absentees" ? (
@@ -625,6 +733,7 @@ export default function StudentAttendancePage({ userRole }) {
                   }}
                   className="px-3 py-1.5 border border-slate-200 rounded-lg bg-white font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                 >
+                  {!isTeacher && <option value="ALL">All Classes</option>}
                   {classes.length === 0 && <option value="">No Assigned Class</option>}
                   {classes.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -632,18 +741,20 @@ export default function StudentAttendancePage({ userRole }) {
                     </option>
                   ))}
                 </select>
-                <select
-                  value={divisionId}
-                  onChange={(e) => setDivisionId(e.target.value)}
-                  className="px-3 py-1.5 border border-slate-200 rounded-lg bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-                >
-                  {!isTeacher && <option value="">All Divisions</option>}
-                  {(clsObj?.divisions || []).map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name}
-                    </option>
-                  ))}
-                </select>
+                {classId !== "ALL" && (
+                  <select
+                    value={divisionId}
+                    onChange={(e) => setDivisionId(e.target.value)}
+                    className="px-3 py-1.5 border border-slate-200 rounded-lg bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                  >
+                    {!isTeacher && <option value="">All Divisions</option>}
+                    {(clsObj?.divisions || []).map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </>
             )}
 
@@ -719,6 +830,17 @@ export default function StudentAttendancePage({ userRole }) {
                 >
                   <CheckCircle2 className="w-3.5 h-3.5 text-blue-600" />
                   Mark All Present
+                </button>
+              )}
+              {userRole === "ADMIN" && !isTeacher && (
+                <button
+                  type="button"
+                  disabled={sendingWaId !== "" || summary.ABSENT === 0}
+                  onClick={() => handleSendAbsentWhatsApp(null)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold shadow-xs"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {sendingWaId === "ALL" ? "Sending..." : `Send Absent WhatsApp (${summary.ABSENT})`}
                 </button>
               )}
               <button
@@ -987,16 +1109,33 @@ export default function StudentAttendancePage({ userRole }) {
                           </div>
                         </td>
                         <td className="px-4 py-2.5 text-center">
-                          <span
-                            title={r.whatsapp_queued ? "WhatsApp Alert Queued" : "WhatsApp Alert Ready"}
-                            className={`inline-flex items-center justify-center w-7 h-7 rounded-full border ${
-                              r.whatsapp_queued
-                                ? "bg-emerald-600 border-emerald-600 text-white"
-                                : "bg-emerald-50 border-emerald-200 text-emerald-600"
-                            }`}
-                          >
-                            <MessageCircle className="w-3.5 h-3.5" />
-                          </span>
+                          {r.draftStatus === "ABSENT" && userRole === "ADMIN" ? (
+                            <button
+                              type="button"
+                              disabled={sendingWaId !== ""}
+                              onClick={() => handleSendAbsentWhatsApp([r.student_id])}
+                              title={`Send WhatsApp to ${r.whatsapp_number || r.guardian_mobile || "Parent"}`}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                                r.whatsapp_queued
+                                  ? "bg-emerald-600 border-emerald-600 text-white"
+                                  : "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100"
+                              }`}
+                            >
+                              <Send className="w-3 h-3" />
+                              <span>{sendingWaId === r.student_id ? "..." : r.whatsapp_queued ? "Resend" : "Send"}</span>
+                            </button>
+                          ) : (
+                            <span
+                              title={r.whatsapp_number || r.guardian_mobile || "No parent phone"}
+                              className={`inline-flex items-center justify-center w-7 h-7 rounded-full border ${
+                                r.whatsapp_queued
+                                  ? "bg-emerald-600 border-emerald-600 text-white"
+                                  : "bg-emerald-50 border-emerald-200 text-emerald-600"
+                              }`}
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                            </span>
+                          )}
                         </td>
                       </tr>
                     ))

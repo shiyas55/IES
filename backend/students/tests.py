@@ -625,4 +625,50 @@ class GJSchoolStudentSyncTests(TestCase):
                 self.assertEqual(send_resp.json()["sent_count"], 1)
                 self.assertEqual(m_send.call_count, 1)
 
+    def test_all_classes_filter_and_whatsapp_number_audit(self):
+        ay = AcademicYear.objects.create(name="2026-27", is_current=True)
+        c1 = SchoolClass.objects.create(name="Class 1", display_order=1)
+        c2 = SchoolClass.objects.create(name="Class 2", display_order=2)
+        d1 = Division.objects.create(school_class=c1, name="I-A")
+        d2 = Division.objects.create(school_class=c2, name="II-A")
+        Student.objects.create(
+            admission_number="701",
+            full_name="Valid Student",
+            current_class=c1,
+            division=d1,
+            academic_year=ay,
+            whatsapp_number="9496000001",
+        )
+        Student.objects.create(
+            admission_number="702",
+            full_name="Short Phone Student",
+            current_class=c2,
+            division=d2,
+            academic_year=ay,
+            whatsapp_number="790772276",
+        )
+        Student.objects.create(
+            admission_number="703",
+            full_name="Missing Phone Student",
+            current_class=c2,
+            division=d2,
+            academic_year=ay,
+            whatsapp_number="",
+        )
+
+        self.client.force_authenticate(user=self.admin)
+        all_resp = self.client.get("/api/students/attendance/?class_id=ALL")
+        self.assertEqual(all_resp.status_code, 200)
+        self.assertEqual(len(all_resp.json()["rows"]), 3)
+
+        chk_resp = self.client.get("/api/students/check-whatsapp-numbers/")
+        self.assertEqual(chk_resp.status_code, 200)
+        chk_data = chk_resp.json()
+        self.assertEqual(chk_data["total"], 3)
+        self.assertEqual(chk_data["valid_format_count"], 1)
+        self.assertEqual(chk_data["invalid_count"], 1)
+        self.assertEqual(chk_data["missing_count"], 1)
+        self.assertEqual(len(chk_data["issues"]), 2)
+
+
 

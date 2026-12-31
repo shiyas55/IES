@@ -74,6 +74,10 @@ export const studentsApi = {
       body: JSON.stringify(data),
       timeoutMs: 60000,
     }),
+  checkWhatsAppNumbers: (verifyBridge = false) =>
+    apiRequest(`/students/check-whatsapp-numbers/${verifyBridge ? "?verify_bridge=1" : ""}`, {
+      timeoutMs: 60000,
+    }),
   syncAttendanceCloud: () =>
     apiRequest("/students/attendance/sync-cloud/", { method: "POST" }),
   photoConfig: () => apiRequest("/students/photo-config/"),

@@ -323,6 +323,39 @@ app.post("/disconnect", async (_req, res) => {
   res.json({ ok: true, ...state });
 });
 
+app.post("/check-numbers", async (req, res) => {
+  if (!sock || !state.connected) {
+    return res.status(503).json({
+      ok: false,
+      error: "WhatsApp QR Bridge is not connected.",
+    });
+  }
+  const rawPhones = Array.isArray(req.body?.phones) ? req.body.phones : [];
+  const phones = [...new Set(rawPhones.map(normalizePhoneDigits).filter(Boolean))];
+  const results = {};
+  try {
+    for (let i = 0; i < phones.length; i += 50) {
+      const chunk = phones.slice(i, i + 50);
+      const checked = await sock.onWhatsApp(...chunk);
+      const foundSet = new Set();
+      if (Array.isArray(checked)) {
+        for (const item of checked) {
+          const jidDigits = String(item?.jid || "").split("@")[0].replace(/\D/g, "");
+          if (item?.exists !== false && jidDigits) {
+            foundSet.add(jidDigits);
+          }
+        }
+      }
+      for (const p of chunk) {
+        results[p] = foundSet.has(p);
+      }
+    }
+    return res.json({ ok: true, count: phones.length, results });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: String(err?.message || err) });
+  }
+});
+
 app.post("/send", async (req, res) => {
   if (!sock || !state.connected) {
     return res.status(503).json({
