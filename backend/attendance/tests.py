@@ -466,6 +466,38 @@ class SecurityAndWhatsAppTests(TestCase):
         self.assertEqual(len(late_logs), 1)
         self.assertEqual(resp_late.status_code, 200)
 
+        # Monthly Attendance Image Templates & Admin Dispatch
+        m_prev = self.client.get("/api/whatsapp/monthly-preview/?month=2026-12")
+        self.assertEqual(m_prev.status_code, 200)
+        self.assertEqual(len(m_prev.json()["templates"]), 3)
+        for tpl_id in ("dark", "light", "emerald"):
+            m_card = self.client.get(f"/api/whatsapp/monthly-card-preview/?month=2026-12&template={tpl_id}")
+            self.assertEqual(m_card.status_code, 200)
+            self.assertTrue(_b64.b64decode(m_card.json()["imageBase64"]).startswith(b"\x89PNG"))
+
+        with patch("attendance.services.whatsapp_service.requests.post", return_value=bridge_resp) as m_post:
+            resp_monthly = self.client.post(
+                "/api/whatsapp/send-monthly/",
+                {"month": "2026-12", "template": "light", "include_teachers": True, "include_admin": True},
+                format="json",
+            )
+        self.assertEqual(resp_monthly.status_code, 200)
+        self.assertEqual(len(resp_monthly.json()), 2)
+        m_teacher = [c.kwargs["json"] for c in m_post.call_args_list if c.kwargs["json"].get("to") == "919496841165"]
+        self.assertEqual(len(m_teacher), 1)
+        self.assertEqual(m_teacher[0]["mimetype"], "image/png")
+        self.assertTrue(_b64.b64decode(m_teacher[0]["documentBase64"]).startswith(b"\x89PNG"))
+        m_admin = [c.kwargs["json"] for c in m_post.call_args_list if c.kwargs["json"].get("to") == "919037432353"]
+        self.assertEqual(len(m_admin), 1)
+        self.assertTrue(m_admin[0]["fileName"].endswith(".xlsx"))
+
+        # Viewer must be blocked from Admin monthly send
+        self.client.force_authenticate(user=self.viewer)
+        self.assertEqual(
+            self.client.post("/api/whatsapp/send-monthly/", {"month": "2026-12"}, format="json").status_code,
+            403,
+        )
+
 
 class DeterministicRulesAndSyncRegressionTests(TestCase):
     """Covers all Section 21 regression scenarios for rules, auto-checkout, sync, Excel wizard & API."""

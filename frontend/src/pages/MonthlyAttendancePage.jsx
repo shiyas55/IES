@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from "react";
-import { Download, Search } from "lucide-react";
+import { Download, MessageSquare, Search } from "lucide-react";
 import { apiRequest, downloadReportFile, formatMinutes } from "../api/client";
 
-export default function MonthlyAttendancePage() {
+export default function MonthlyAttendancePage({ userRole, onOpenWhatsApp }) {
   const [month, setMonth] = useState("2026-12");
   const [departments, setDepartments] = useState([]);
   const [department, setDepartment] = useState("");
@@ -99,6 +99,15 @@ export default function MonthlyAttendancePage() {
           >
             <Download className="w-3.5 h-3.5" /> PDF
           </button>
+          {userRole === "ADMIN" && onOpenWhatsApp && (
+            <button
+              type="button"
+              onClick={onOpenWhatsApp}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+            >
+              <MessageSquare className="w-3.5 h-3.5" /> WhatsApp Monthly Images
+            </button>
+          )}
         </div>
       </div>
 

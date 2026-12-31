@@ -322,7 +322,12 @@ export default function App() {
           />
         );
       case "monthly":
-        return <MonthlyAttendancePage />;
+        return (
+          <MonthlyAttendancePage
+            userRole={user.role}
+            onOpenWhatsApp={() => navigateTo("whatsapp")}
+          />
+        );
       case "reports":
         return <ReportsPage selectedDate={selectedDate} userRole={user.role} />;
       case "whatsapp":

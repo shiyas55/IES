@@ -118,9 +118,15 @@ from attendance.services.sync_service import (
 )
 from integrations.essl_device import test_essl_connection
 from attendance.management.commands.run_sync_worker import get_active_sync_interval_minutes
+from attendance.services.monthly_card_image import (
+    MONTHLY_TEMPLATES,
+    render_teacher_monthly_report_png,
+)
 from attendance.services.weekly_card_image import render_teacher_weekly_report_png
 from attendance.services.whatsapp_service import (
     compose_daily_attendance_message,
+    compose_monthly_attendance_message,
+    compose_teacher_monthly_message,
     compose_weekly_attendance_message,
     connect_whatsapp_bridge,
     disconnect_whatsapp_bridge,
@@ -128,6 +134,7 @@ from attendance.services.whatsapp_service import (
     send_absent_teacher_alerts,
     send_daily_reports_to_recipients,
     send_late_teacher_alerts,
+    send_monthly_reports,
     send_teacher_daily_reports,
     send_weekly_reports,
     send_whatsapp_message,
@@ -1120,8 +1127,42 @@ def whatsapp_send_test_view(request):
         fallback=latest.attendance_date if latest else timezone.localdate(),
     )
     mode = (request.data.get("mode") or "daily").lower()
+    att_bytes: bytes | None = None
+    att_name = ""
+    att_mime = "application/pdf"
     if mode == "weekly":
         msg, _ = compose_weekly_attendance_message(target_date)
+    elif mode == "monthly":
+        yr, mo = _parse_month_param(request.data.get("month"), target_date)
+        template_style = (request.data.get("template") or "dark").strip().lower()
+        emp_id = request.data.get("employee_id")
+        emp = (
+            Employee.objects.filter(pk=emp_id, is_active=True).select_related("department").first()
+            if emp_id
+            else None
+        ) or (
+            Employee.objects.filter(is_active=True).exclude(phone_number="").select_related("department").order_by("full_name").first()
+            or Employee.objects.filter(is_active=True).select_related("department").order_by("full_name").first()
+        )
+        if emp and getattr(cfg, "provider", "CLOUD_API") == "QR_BRIDGE":
+            import calendar as _cal
+
+            last_day = _cal.monthrange(yr, mo)[1]
+            recs = list(
+                AttendanceRecord.objects.filter(
+                    employee=emp,
+                    attendance_date__gte=date(yr, mo, 1),
+                    attendance_date__lte=date(yr, mo, last_day),
+                )
+                .select_related("employee", "department")
+                .order_by("attendance_date")
+            )
+            att_bytes = render_teacher_monthly_report_png(emp, yr, mo, recs, template_style=template_style)
+            att_name = f"ies_monthly_test_{emp.employee_code}_{yr}_{mo:02d}.png"
+            att_mime = "image/png"
+            msg = compose_teacher_monthly_message(emp, yr, mo)
+        else:
+            msg, _ = compose_monthly_attendance_message(yr, mo)
     else:
         msg, _ = compose_daily_attendance_message(target_date)
     log = send_whatsapp_message(
@@ -1131,6 +1172,9 @@ def whatsapp_send_test_view(request):
         report_date=target_date,
         message_type="TEST",
         force_manual=(getattr(cfg, "provider", "CLOUD_API") == "QR_BRIDGE"),
+        attachment_bytes=att_bytes,
+        attachment_filename=att_name,
+        attachment_mimetype=att_mime,
     )
     _record_audit(
         request,
@@ -1296,6 +1340,118 @@ def whatsapp_weekly_card_preview_view(request):
         "week_start": week_start.isoformat(),
         "week_end": target_date.isoformat(),
     })
+
+
+def _parse_month_param(raw_month: str | None, fallback: date) -> tuple[int, int]:
+    cleaned = str(raw_month or "").strip()
+    if cleaned and "-" in cleaned:
+        try:
+            parts = cleaned.split("-")
+            yr, mo = int(parts[0]), int(parts[1])
+            if 2000 <= yr <= 2100 and 1 <= mo <= 12:
+                return yr, mo
+        except (ValueError, IndexError):
+            pass
+    return fallback.year, fallback.month
+
+
+@api_view(["GET"])
+@permission_classes([IsNotReportViewer])
+def whatsapp_monthly_preview_view(request):
+    latest = AttendanceRecord.objects.order_by("-attendance_date").first()
+    fallback = latest.attendance_date if latest else timezone.localdate()
+    yr, mo = _parse_month_param(request.query_params.get("month"), fallback)
+    msg, stats = compose_monthly_attendance_message(yr, mo)
+    templates = [{"id": k, "label": v["label"]} for k, v in MONTHLY_TEMPLATES.items()]
+    return Response({"message": msg, "stats": stats, "templates": templates})
+
+
+@api_view(["GET"])
+@permission_classes([IsNotReportViewer])
+def whatsapp_monthly_card_preview_view(request):
+    import base64 as _b64
+    import calendar as _cal
+
+    latest = AttendanceRecord.objects.order_by("-attendance_date").first()
+    fallback = latest.attendance_date if latest else timezone.localdate()
+    yr, mo = _parse_month_param(request.query_params.get("month"), fallback)
+    template_style = (request.query_params.get("template") or "dark").strip().lower()
+    if template_style not in MONTHLY_TEMPLATES:
+        template_style = "dark"
+
+    emp_id = request.query_params.get("employee_id")
+    emp = None
+    if emp_id:
+        emp = Employee.objects.filter(pk=emp_id, is_active=True).select_related("department").first()
+    if emp is None:
+        emp = (
+            Employee.objects.filter(is_active=True)
+            .exclude(phone_number="")
+            .select_related("department")
+            .order_by("full_name")
+            .first()
+        ) or Employee.objects.filter(is_active=True).select_related("department").order_by("full_name").first()
+
+    month_str = f"{yr:04d}-{mo:02d}"
+    if emp is None:
+        return Response({
+            "imageBase64": "",
+            "employee": None,
+            "month": month_str,
+            "template": template_style,
+            "templates": [{"id": k, "label": v["label"]} for k, v in MONTHLY_TEMPLATES.items()],
+        })
+
+    last_day = _cal.monthrange(yr, mo)[1]
+    recs = list(
+        AttendanceRecord.objects.filter(
+            employee=emp,
+            attendance_date__gte=date(yr, mo, 1),
+            attendance_date__lte=date(yr, mo, last_day),
+        )
+        .select_related("employee", "department")
+        .order_by("attendance_date")
+    )
+    png_bytes = render_teacher_monthly_report_png(emp, yr, mo, recs, template_style=template_style)
+    return Response({
+        "imageBase64": _b64.b64encode(png_bytes).decode("ascii"),
+        "employee": {"id": emp.id, "full_name": emp.full_name, "employee_code": emp.employee_code},
+        "month": month_str,
+        "template": template_style,
+        "templates": [{"id": k, "label": v["label"]} for k, v in MONTHLY_TEMPLATES.items()],
+    })
+
+
+@api_view(["POST"])
+@permission_classes([IsAdminRole])
+def whatsapp_send_monthly_view(request):
+    cfg = WhatsAppConfig.get_solo()
+    latest = AttendanceRecord.objects.order_by("-attendance_date").first()
+    fallback = latest.attendance_date if latest else timezone.localdate()
+    yr, mo = _parse_month_param(request.data.get("month"), fallback)
+    include_teachers = bool(request.data.get("include_teachers", True))
+    include_admin = bool(request.data.get("include_admin", True))
+    template_style = (request.data.get("template") or "dark").strip().lower()
+    if template_style not in MONTHLY_TEMPLATES:
+        template_style = "dark"
+    emp_id = request.data.get("employee_id")
+    logs = send_monthly_reports(
+        yr,
+        mo,
+        include_teachers=include_teachers,
+        include_admin=include_admin,
+        force_manual=(getattr(cfg, "provider", "CLOUD_API") == "QR_BRIDGE"),
+        template_style=template_style,
+        employee_id=int(emp_id) if emp_id else None,
+    )
+    _record_audit(
+        request,
+        "WHATSAPP_MONTHLY_SEND",
+        "WhatsAppDeliveryLog",
+        f"{yr:04d}-{mo:02d}",
+        f"Dispatched full monthly report ({yr:04d}-{mo:02d}, template={template_style}) to {len(logs)} recipient(s).",
+    )
+    return Response(WhatsAppDeliveryLogSerializer(logs, many=True).data)
 
 
 @api_view(["POST"])

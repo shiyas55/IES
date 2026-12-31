@@ -8,13 +8,22 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
   const [cfg, setCfg] = useState(null);
   const [bridge, setBridge] = useState(null);
   const [bridgeBusy, setBridgeBusy] = useState(false);
-  const [previewMode, setPreviewMode] = useState("weekly"); // "daily" | "weekly"
+  const [previewMode, setPreviewMode] = useState("monthly"); // "monthly" | "weekly" | "daily"
   const [dailyPreview, setDailyPreview] = useState("");
   const [weeklyPreview, setWeeklyPreview] = useState("");
+  const [monthlyPreview, setMonthlyPreview] = useState("");
   const [weeklyCardImage, setWeeklyCardImage] = useState("");
+  const [monthlyCardImage, setMonthlyCardImage] = useState("");
+  const [monthlyTemplate, setMonthlyTemplate] = useState("dark");
+  const [monthlyTemplates, setMonthlyTemplates] = useState([
+    { id: "dark", label: "Midnight Indigo (Dark)" },
+    { id: "light", label: "IES Maroon Letterhead (Light)" },
+    { id: "emerald", label: "Emerald Clean (Light)" },
+  ]);
   const [previewEmpId, setPreviewEmpId] = useState("");
   const todayIso = new Date().toLocaleDateString("en-CA");
   const [previewDate, setPreviewDate] = useState(selectedDate || todayIso);
+  const [previewMonth, setPreviewMonth] = useState((selectedDate || todayIso).slice(0, 7));
   const [logs, setLogs] = useState([]);
   const [employees, setEmployees] = useState([]);
   const [tokenInput, setTokenInput] = useState("");
@@ -23,6 +32,8 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
   const [newPhone, setNewPhone] = useState("");
   const [testPhone, setTestPhone] = useState("");
   const [includeTeachersWeekly, setIncludeTeachersWeekly] = useState(false);
+  const [includeTeachersMonthly, setIncludeTeachersMonthly] = useState(true);
+  const [includeAdminMonthly, setIncludeAdminMonthly] = useState(true);
   const [saving, setSaving] = useState(false);
   const [sending, setSending] = useState(false);
   const [msgBanner, setMsgBanner] = useState("");
@@ -75,6 +86,23 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
         }
       })
       .catch(() => setWeeklyCardImage(""));
+    apiRequest(`/whatsapp/monthly-preview/?month=${previewMonth}`)
+      .then((res) => {
+        setMonthlyPreview(res.message || "");
+        if (Array.isArray(res.templates) && res.templates.length) {
+          setMonthlyTemplates(res.templates);
+        }
+      })
+      .catch(() => {});
+    const mCardQuery = `month=${previewMonth}&template=${monthlyTemplate}${previewEmpId ? `&employee_id=${previewEmpId}` : ""}`;
+    apiRequest(`/whatsapp/monthly-card-preview/?${mCardQuery}`)
+      .then((res) => {
+        setMonthlyCardImage(res.imageBase64 || "");
+        if (!previewEmpId && res.employee?.id) {
+          setPreviewEmpId(String(res.employee.id));
+        }
+      })
+      .catch(() => setMonthlyCardImage(""));
     apiRequest("/whatsapp/logs/").then(setLogs).catch(() => {});
     apiRequest("/employees/").then((d) => setEmployees(d.results || d)).catch(() => {});
     loadBridge();
@@ -82,14 +110,19 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
 
   useEffect(() => {
     loadAll();
-  }, [previewDate]);
+  }, [previewDate, previewMonth]);
 
   useEffect(() => {
     if (!previewEmpId) return;
     apiRequest(`/whatsapp/weekly-card-preview/?date=${previewDate}&employee_id=${previewEmpId}`)
       .then((res) => setWeeklyCardImage(res.imageBase64 || ""))
       .catch(() => {});
-  }, [previewEmpId]);
+    apiRequest(
+      `/whatsapp/monthly-card-preview/?month=${previewMonth}&template=${monthlyTemplate}&employee_id=${previewEmpId}`
+    )
+      .then((res) => setMonthlyCardImage(res.imageBase64 || ""))
+      .catch(() => {});
+  }, [previewEmpId, monthlyTemplate]);
 
   useEffect(() => {
     if (!bridge || bridge.status === "CONNECTED" || bridge.status === "LOCAL_ONLY") {
@@ -209,9 +242,45 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
     try {
       const log = await apiRequest("/whatsapp/send-test/", {
         method: "POST",
-        body: JSON.stringify({ phone: testPhone, date: previewDate, mode: previewMode }),
+        body: JSON.stringify({
+          phone: testPhone,
+          date: previewDate,
+          month: previewMonth,
+          template: monthlyTemplate,
+          employee_id: previewEmpId ? Number(previewEmpId) : undefined,
+          mode: previewMode,
+        }),
       });
       setMsgBanner(`Test message status: ${log.status} ${log.error_message || ""}`);
+      loadAll();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const sendMonthlyNow = async (singleTeacherOnly = false) => {
+    setSending(true);
+    try {
+      const payload = {
+        month: previewMonth,
+        template: monthlyTemplate,
+        include_teachers: singleTeacherOnly ? true : includeTeachersMonthly,
+        include_admin: singleTeacherOnly ? false : includeAdminMonthly,
+      };
+      if (singleTeacherOnly && previewEmpId) {
+        payload.employee_id = Number(previewEmpId);
+      }
+      const res = await apiRequest("/whatsapp/send-monthly/", {
+        method: "POST",
+        timeoutMs: 60000,
+        body: JSON.stringify(payload),
+      });
+      const sentCount = res.filter((r) => r.status === "SENT").length;
+      setMsgBanner(
+        `Monthly report image processed (${previewMonth}, template: ${monthlyTemplate}): ${sentCount}/${res.length} sent.`
+      );
       loadAll();
     } catch (err) {
       alert(err.message);
@@ -675,7 +744,16 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
         <div className="space-y-6">
           <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-lg text-xs font-semibold">
+              <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-lg text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode("monthly")}
+                  className={`px-3 py-1 rounded-md ${
+                    previewMode === "monthly" ? "bg-white text-indigo-700 shadow-sm" : "text-slate-600"
+                  }`}
+                >
+                  Monthly Report Image
+                </button>
                 <button
                   type="button"
                   onClick={() => setPreviewMode("weekly")}
@@ -695,13 +773,75 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
                   Daily Report
                 </button>
               </div>
-              <input
-                type="date"
-                value={previewDate}
-                onChange={(e) => setPreviewDate(e.target.value)}
-                className="px-2.5 py-1 rounded border border-slate-300 text-xs"
-              />
+              {previewMode === "monthly" ? (
+                <input
+                  type="month"
+                  value={previewMonth}
+                  onChange={(e) => setPreviewMonth(e.target.value)}
+                  className="px-2.5 py-1 rounded border border-slate-300 text-xs"
+                />
+              ) : (
+                <input
+                  type="date"
+                  value={previewDate}
+                  onChange={(e) => setPreviewDate(e.target.value)}
+                  className="px-2.5 py-1 rounded border border-slate-300 text-xs"
+                />
+              )}
             </div>
+
+            {previewMode === "monthly" && (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                    Monthly Image Template & Teacher Preview
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={monthlyTemplate}
+                      onChange={(e) => setMonthlyTemplate(e.target.value)}
+                      className="px-2.5 py-1 rounded border border-slate-300 text-xs bg-white"
+                      title="Choose Monthly Card Template"
+                    >
+                      {monthlyTemplates.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={previewEmpId}
+                      onChange={(e) => setPreviewEmpId(e.target.value)}
+                      className="px-2.5 py-1 rounded border border-slate-300 text-xs bg-white max-w-[190px]"
+                    >
+                      {employees.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.full_name}
+                        </option>
+                      ))}
+                    </select>
+                    {monthlyCardImage && (
+                      <a
+                        href={`data:image/png;base64,${monthlyCardImage}`}
+                        download={`ies_monthly_report_${previewMonth}_${monthlyTemplate}.png`}
+                        className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-semibold"
+                      >
+                        Download PNG
+                      </a>
+                    )}
+                  </div>
+                </div>
+                {monthlyCardImage && (
+                  <div className="rounded-xl bg-slate-950 p-3 flex justify-center border border-slate-800">
+                    <img
+                      src={`data:image/png;base64,${monthlyCardImage}`}
+                      alt="IES Monthly Attendance Report Card"
+                      className="max-h-[480px] w-auto rounded-lg shadow-lg"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             {previewMode === "weekly" && (
               <div className="space-y-2.5">
@@ -745,20 +885,67 @@ export default function WhatsAppPage({ selectedDate, userRole }) {
             )}
 
             <pre className="p-4 rounded-lg bg-slate-900 text-emerald-300 font-mono text-xs whitespace-pre-wrap leading-relaxed max-h-80 overflow-y-auto">
-              {previewMode === "weekly" ? weeklyPreview : dailyPreview}
+              {previewMode === "monthly" ? monthlyPreview : previewMode === "weekly" ? weeklyPreview : dailyPreview}
             </pre>
 
             {userRole === "ADMIN" && (
               <div className="space-y-2.5 pt-2">
-                <label className="inline-flex items-center gap-2 text-xs text-slate-700 font-medium">
-                  <input
-                    type="checkbox"
-                    checked={includeTeachersWeekly}
-                    onChange={(e) => setIncludeTeachersWeekly(e.target.checked)}
-                  />
-                  <Users className="w-3.5 h-3.5 text-slate-500" />
-                  Include individual teacher weekly reports ({teachersWithPhone.length} teachers with phone numbers)
-                </label>
+                {previewMode === "monthly" ? (
+                  <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200 space-y-2">
+                    <div className="text-xs font-bold text-indigo-950">
+                      Admin Monthly WhatsApp Image Dispatch ({previewMonth})
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-700 font-medium">
+                        <input
+                          type="checkbox"
+                          checked={includeTeachersMonthly}
+                          onChange={(e) => setIncludeTeachersMonthly(e.target.checked)}
+                        />
+                        <Users className="w-3.5 h-3.5 text-indigo-600" />
+                        Send full monthly image card to each teacher ({teachersWithPhone.length} with phone numbers)
+                      </label>
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-700 font-medium">
+                        <input
+                          type="checkbox"
+                          checked={includeAdminMonthly}
+                          onChange={(e) => setIncludeAdminMonthly(e.target.checked)}
+                        />
+                        Also send school summary + Monthly Register Excel to Admin/Principal recipients
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={sending}
+                        onClick={() => sendMonthlyNow(false)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold"
+                      >
+                        <Send className="w-3.5 h-3.5" /> Send Monthly Images to All Teachers
+                      </button>
+                      {previewEmpId && (
+                        <button
+                          type="button"
+                          disabled={sending}
+                          onClick={() => sendMonthlyNow(true)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 disabled:opacity-60 text-white text-xs font-semibold"
+                        >
+                          <Send className="w-3.5 h-3.5" /> Send to Selected Teacher Only
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={includeTeachersWeekly}
+                      onChange={(e) => setIncludeTeachersWeekly(e.target.checked)}
+                    />
+                    <Users className="w-3.5 h-3.5 text-slate-500" />
+                    Include individual teacher weekly reports ({teachersWithPhone.length} teachers with phone numbers)
+                  </label>
+                )}
 
                 <div className="flex flex-wrap items-center gap-2">
                   <input

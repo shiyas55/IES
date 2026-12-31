@@ -20,7 +20,8 @@ import requests
 from django.utils import timezone
 
 from attendance.models import AttendanceRecord, Employee, WhatsAppConfig, WhatsAppDeliveryLog
-from attendance.services.report_service import export_attendance_pdf
+from attendance.services.monthly_card_image import render_teacher_monthly_report_png
+from attendance.services.report_service import export_attendance_pdf, export_monthly_register_excel
 from attendance.services.weekly_card_image import render_teacher_weekly_report_png
 
 logger = logging.getLogger(__name__)
@@ -603,6 +604,204 @@ def send_weekly_reports(
                     message_text=t_msg,
                     report_date=week_end_date,
                     message_type="WEEKLY_TEACHER",
+                    force_manual=force_manual,
+                    attachment_bytes=t_attachment,
+                    attachment_filename=t_name,
+                    attachment_mimetype=t_mime,
+                )
+            )
+    return logs
+
+
+def compose_monthly_attendance_message(year: int, month: int) -> tuple[str, dict[str, Any]]:
+    """Build Admin/Principal monthly attendance summary text and stats for a calendar month."""
+    import calendar as _cal
+
+    last_day = _cal.monthrange(year, month)[1]
+    month_start = date(year, month, 1)
+    month_end = date(year, month, last_day)
+    recs = list(
+        AttendanceRecord.objects.filter(
+            attendance_date__gte=month_start,
+            attendance_date__lte=month_end,
+            employee__is_active=True,
+        )
+        .select_related("employee", "department")
+        .order_by("employee__full_name", "attendance_date")
+    )
+    total_present = sum(1 for r in recs if r.status_code in {"P", "WOP"})
+    total_absent = sum(1 for r in recs if r.status_code == "A")
+    total_half = sum(1 for r in recs if r.status_code in {"½P", "½P(WO)"})
+    total_late = sum(1 for r in recs if r.is_late)
+    total_early = sum(1 for r in recs if r.is_early_departure)
+    distinct_days = len({r.attendance_date for r in recs})
+
+    by_emp: dict[int, list[AttendanceRecord]] = defaultdict(list)
+    for r in recs:
+        by_emp[r.employee_id].append(r)
+
+    late_rank = []
+    abs_rank = []
+    for emp_recs in by_emp.values():
+        emp = emp_recs[0].employee
+        lc = sum(1 for r in emp_recs if r.is_late)
+        ac = sum(1 for r in emp_recs if r.status_code == "A")
+        if lc:
+            late_rank.append((lc, emp.full_name))
+        if ac:
+            abs_rank.append((ac, emp.full_name))
+    late_rank.sort(reverse=True)
+    abs_rank.sort(reverse=True)
+
+    abs_block = "\n".join(f"- {name}: {cnt} day(s)" for cnt, name in abs_rank[:15]) or "- None"
+    late_block = "\n".join(f"- {name}: {cnt} day(s)" for cnt, name in late_rank[:15]) or "- None"
+    month_label = month_start.strftime("%B %Y")
+    msg = (
+        f"IRSHAD ENGLISH SCHOOL, MELATTUR\n"
+        f"FULL MONTHLY ATTENDANCE REPORT ({month_label})\n\n"
+        f"Days Logged: {distinct_days} | Staff Covered: {len(by_emp)}\n"
+        f"Present Marks: {total_present} | Half Day: {total_half} | Absent Marks: {total_absent}\n"
+        f"Late Arrivals (>08:30): {total_late} | Early Departures: {total_early}\n\n"
+        f"Top Absences ({month_label}):\n{abs_block}\n\n"
+        f"Top Late Arrivals ({month_label}):\n{late_block}\n\n"
+        "Generated automatically by IES Attendance."
+    )
+    stats = {
+        "year": year,
+        "month": month,
+        "month_label": month_label,
+        "days_recorded": distinct_days,
+        "staff_count": len(by_emp),
+        "present": total_present,
+        "absent": total_absent,
+        "half_day": total_half,
+        "late": total_late,
+        "early": total_early,
+    }
+    return msg, stats
+
+
+def compose_teacher_monthly_message(employee: Employee, year: int, month: int) -> str:
+    """Build an individual teacher's monthly attendance text summary (fallback / caption)."""
+    import calendar as _cal
+
+    last_day = _cal.monthrange(year, month)[1]
+    month_start = date(year, month, 1)
+    month_end = date(year, month, last_day)
+    recs = list(
+        AttendanceRecord.objects.filter(
+            employee=employee,
+            attendance_date__gte=month_start,
+            attendance_date__lte=month_end,
+        ).order_by("attendance_date")
+    )
+    present = sum(1 for r in recs if r.status_code in {"P", "WOP"})
+    absent = sum(1 for r in recs if r.status_code == "A")
+    half = sum(1 for r in recs if r.status_code in {"½P", "½P(WO)"})
+    late = sum(1 for r in recs if r.is_late)
+    work_mins = sum(r.work_duration_minutes or 0 for r in recs)
+    hrs, mins = divmod(work_mins, 60)
+    month_label = month_start.strftime("%B %Y")
+    return (
+        f"*IRSHAD ENGLISH SCHOOL, MELATTUR*\n"
+        f"Full Monthly Attendance Report — *{month_label}*\n"
+        f"Staff: *{employee.full_name}* (ID {employee.employee_code})\n"
+        f"Present: {present} | Half: {half} | Absent: {absent} | Late: {late} | Hours: {hrs}h {mins:02d}m"
+    )
+
+
+def send_monthly_reports(
+    year: int,
+    month: int,
+    include_teachers: bool = True,
+    include_admin: bool = True,
+    force_manual: bool = False,
+    template_style: str = "dark",
+    employee_id: int | None = None,
+) -> list[WhatsAppDeliveryLog]:
+    """Send monthly attendance image cards to each teacher and optional summary + register to Admin recipients."""
+    import calendar as _cal
+
+    cfg = WhatsAppConfig.get_solo()
+    last_day = _cal.monthrange(year, month)[1]
+    month_start = date(year, month, 1)
+    month_end = date(year, month, last_day)
+    use_qr_bridge = getattr(cfg, "provider", "CLOUD_API") == "QR_BRIDGE"
+    logs: list[WhatsAppDeliveryLog] = []
+
+    if include_admin and not employee_id:
+        admin_msg, _ = compose_monthly_attendance_message(year, month)
+        excel_bytes: bytes | None = None
+        excel_name = f"ies_monthly_register_{year}_{month:02d}.xlsx"
+        if use_qr_bridge:
+            try:
+                excel_bytes = export_monthly_register_excel(year, month)
+            except Exception as exc:
+                logger.warning("Monthly register Excel export failed for %04d-%02d: %s", year, month, exc)
+        for rec in cfg.recipients_json or []:
+            if not rec.get("active", True):
+                continue
+            phone = str(rec.get("phone") or "").strip()
+            name = str(rec.get("name") or rec.get("role") or "Administrator").strip()
+            if not phone:
+                continue
+            logs.append(
+                send_whatsapp_message(
+                    recipient_name=name,
+                    recipient_phone=phone,
+                    message_text=admin_msg,
+                    report_date=month_end,
+                    message_type="MONTHLY_SUMMARY",
+                    force_manual=force_manual,
+                    attachment_bytes=excel_bytes,
+                    attachment_filename=excel_name,
+                    attachment_mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            )
+
+    if include_teachers:
+        teachers_qs = (
+            Employee.objects.filter(is_active=True)
+            .exclude(phone_number="")
+            .select_related("department")
+            .order_by("full_name")
+        )
+        if employee_id:
+            teachers_qs = teachers_qs.filter(pk=employee_id)
+        for emp in teachers_qs:
+            emp_recs = list(
+                AttendanceRecord.objects.filter(
+                    employee=emp,
+                    attendance_date__gte=month_start,
+                    attendance_date__lte=month_end,
+                )
+                .select_related("employee", "department")
+                .order_by("attendance_date")
+            )
+            caption_msg = compose_teacher_monthly_message(emp, year, month)
+            t_attachment: bytes | None = None
+            t_name = ""
+            t_mime = "image/png"
+            if use_qr_bridge:
+                try:
+                    t_attachment = render_teacher_monthly_report_png(
+                        emp,
+                        year,
+                        month,
+                        emp_recs,
+                        template_style=template_style,
+                    )
+                    t_name = f"ies_monthly_{emp.employee_code}_{year}_{month:02d}.png"
+                    t_mime = "image/png"
+                except Exception as exc:
+                    logger.warning("Monthly PNG card failed for %s: %s", emp.employee_code, exc)
+            logs.append(
+                send_whatsapp_message(
+                    recipient_name=emp.full_name,
+                    recipient_phone=emp.phone_number,
+                    message_text=caption_msg,
+                    report_date=month_end,
+                    message_type="MONTHLY_TEACHER",
                     force_manual=force_manual,
                     attachment_bytes=t_attachment,
                     attachment_filename=t_name,
