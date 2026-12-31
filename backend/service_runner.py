@@ -219,8 +219,23 @@ def _terminate_python_pattern(pattern: str) -> int:
     return killed
 
 
+def start_student_attendance_hidden() -> None:
+    sa_dir = PROJECT_ROOT / "student_attendance"
+    sa_server = sa_dir / "backend" / "server.py"
+    sa_worker = sa_dir / "local_pc" / "pc_sync_agent.py"
+    sa_port = int(os.getenv("SA_SERVER_PORT", "8770") or 8770)
+    if sa_server.is_file() and not (
+        _is_port_open("127.0.0.1", sa_port) or _is_process_running(r"student_attendance[\\/]+backend[\\/]+server\.py")
+    ):
+        _spawn_detached_hidden([_pythonw_exe(), str(sa_server)], sa_dir / "local_pc" / "server.log")
+    if sa_worker.is_file() and not _is_process_running(r"student_attendance[\\/]+local_pc[\\/]+pc_sync_agent\.py"):
+        _spawn_detached_hidden([_pythonw_exe(), str(sa_worker)], sa_dir / "local_pc" / "pc_agent_stdout.log")
+
+
 def stop_all_hidden() -> int:
-    return _terminate_python_pattern(r"(manage\.py\s+(runserver|run_sync_worker)|whatsapp-bridge[\\/]+index\.js)")
+    return _terminate_python_pattern(
+        r"(manage\.py\s+(runserver|run_sync_worker)|whatsapp-bridge[\\/]+index\.js|student_attendance[\\/]+(backend[\\/]+server\.py|local_pc[\\/]+pc_sync_agent\.py))"
+    )
 
 
 def main() -> None:
@@ -229,6 +244,7 @@ def main() -> None:
         start_server_hidden()
         start_worker_hidden()
         start_whatsapp_bridge_hidden()
+        start_student_attendance_hidden()
     elif mode == "stop":
         stop_all_hidden()
     elif mode == "restart":
@@ -237,11 +253,15 @@ def main() -> None:
         start_server_hidden()
         start_worker_hidden()
         start_whatsapp_bridge_hidden()
+        start_student_attendance_hidden()
     elif mode == "status":
         srv = _is_port_open("127.0.0.1", PORT) or _is_process_running(r"manage\.py\s+runserver")
         wrk = _is_process_running(r"manage\.py\s+run_sync_worker")
         brg = _is_port_open("127.0.0.1", BRIDGE_PORT) or _is_process_running(r"whatsapp-bridge[\\/]+index\.js")
-        print(f"server={srv} worker={wrk} bridge={brg}")
+        sa_port = int(os.getenv("SA_SERVER_PORT", "8770") or 8770)
+        sa_srv = _is_port_open("127.0.0.1", sa_port) or _is_process_running(r"student_attendance[\\/]+backend[\\/]+server\.py")
+        sa_wrk = _is_process_running(r"student_attendance[\\/]+local_pc[\\/]+pc_sync_agent\.py")
+        print(f"server={srv} worker={wrk} bridge={brg} sa_server={sa_srv} sa_worker={sa_wrk}")
     if mode == "launch-pwa":
         open_pwa_window()
 
