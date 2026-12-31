@@ -1,0 +1,14 @@
+@import "tailwindcss";
+
+html,
+body {
+  touch-action: manipulation;
+  overscroll-behavior-y: contain;
+  -webkit-tap-highlight-color: transparent;
+}
+
+input,
+select,
+textarea {
+  font-size: 16px;
+}

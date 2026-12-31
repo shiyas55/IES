@@ -1,0 +1,19 @@
+{
+  "name": "IES Student Attendance",
+  "short_name": "IES Attendance",
+  "description": "Irshad English School Melattur - Mobile Class Teacher Student Attendance PWA",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0a235a",
+  "theme_color": "#0a235a",
+  "icons": [
+    {
+      "src": "/ies-crest.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,129 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: IES Student Attendance Mobile PWA API (Always-Free Lambda + DynamoDB 25GB or Supabase Postgres)
+
+Parameters:
+  DbBackend:
+    Type: String
+    Default: dynamodb
+    AllowedValues:
+      - dynamodb
+      - postgres
+  DatabaseUrl:
+    Type: String
+    Default: ''
+    NoEcho: true
+  AuthSecret:
+    Type: String
+    Default: ies-student-attendance-change-this-secret
+    NoEcho: true
+
+Resources:
+  StudentAttendanceApi:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: lambda_handler.handler
+      Runtime: python3.12
+      MemorySize: 256
+      Timeout: 15
+      FunctionUrlConfig:
+        AuthType: NONE
+        Cors:
+          AllowOrigins:
+            - '*'
+          AllowMethods:
+            - GET
+            - POST
+            - OPTIONS
+          AllowHeaders:
+            - Authorization
+            - Content-Type
+      Environment:
+        Variables:
+          SA_DB_BACKEND: !Ref DbBackend
+          SA_DATABASE_URL: !Ref DatabaseUrl
+          SA_AUTH_SECRET: !Ref AuthSecret
+          SA_DYNAMODB_TABLE_PREFIX: ies_sa_
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UsersTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ClassesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref StudentsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AttendanceTable
+
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ies_sa_users
+      BillingMode: PROVISIONED
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
+      AttributeDefinitions:
+        - AttributeName: username
+          AttributeType: S
+      KeySchema:
+        - AttributeName: username
+          KeyType: HASH
+
+  ClassesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ies_sa_classes
+      BillingMode: PROVISIONED
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
+      AttributeDefinitions:
+        - AttributeName: division_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: division_id
+          KeyType: HASH
+
+  StudentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ies_sa_students
+      BillingMode: PROVISIONED
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
+      AttributeDefinitions:
+        - AttributeName: division_id
+          AttributeType: S
+        - AttributeName: student_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: division_id
+          KeyType: HASH
+        - AttributeName: student_id
+          KeyType: RANGE
+
+  AttendanceTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ies_sa_attendance
+      BillingMode: PROVISIONED
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
+      AttributeDefinitions:
+        - AttributeName: attendance_date
+          AttributeType: S
+        - AttributeName: student_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: attendance_date
+          KeyType: HASH
+        - AttributeName: student_id
+          KeyType: RANGE
+
+Outputs:
+  ApiFunctionUrl:
+    Description: Paste this URL into VITE_API_BASE_URL in AWS Amplify Hosting
+    Value: !GetAtt StudentAttendanceApiUrl.FunctionUrl

@@ -22,3 +22,9 @@ student_photos/
 
 .vercel
 .env*
+node_modules/
+student_attendance/frontend/dist/
+*.db
+*.db-wal
+*.db-shm
+*.log
