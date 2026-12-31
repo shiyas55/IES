@@ -1,0 +1,11 @@
+{
+  "buildCommand": "cd frontend && npm install && npm run build",
+  "outputDirectory": "frontend/dist",
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index.py" },
+    {
+      "source": "/((?!assets/|manifest\\.webmanifest|sw\\.js|ies-crest\\.png|favicon\\.ico).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

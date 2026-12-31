@@ -1,0 +1,11 @@
+frontend/node_modules
+frontend/dist
+local_pc/*.db
+local_pc/*.db-wal
+local_pc/*.db-shm
+local_pc/*.log
+tests
+aws
+sql
+__pycache__
+.env

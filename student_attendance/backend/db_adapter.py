@@ -141,7 +141,7 @@ class StorageAdapter:
         dsn = get_postgres_dsn()
         if not dsn:
             raise RuntimeError("PostgreSQL DSN not configured (SA_DATABASE_URL / SUPABASE_DB_URL).")
-        return psycopg.connect(dsn, connect_timeout=10)
+        return psycopg.connect(dsn, connect_timeout=10, prepare_threshold=None)
 
     @contextmanager
     def _sqlite(self):
