@@ -12,13 +12,13 @@ if not exist "%PYTHONW%" (
 
 echo Configuring silent Windows auto-start & same-network LAN access for IES Attendance...
 
-rem 1. Open Windows Firewall for port 8765 on LAN/Wi-Fi (requests admin only if needed)
+rem 1. Open Windows Firewall for ports 8765 & 8770 on LAN/Wi-Fi (requests admin only if needed)
 netsh advfirewall firewall show rule name="IES Attendance LAN 8765" >nul 2>&1
 if errorlevel 1 (
-    netsh advfirewall firewall add rule name="IES Attendance LAN 8765" dir=in action=allow protocol=TCP localport=8765 profile=any >nul 2>&1
+    netsh advfirewall firewall add rule name="IES Attendance LAN 8765" dir=in action=allow protocol=TCP localport=8765,8770 profile=any >nul 2>&1
     if errorlevel 1 (
-        echo Requesting Windows Administrator permission once to allow port 8765 on same network...
-        powershell -NoProfile -Command "Start-Process -FilePath 'netsh' -ArgumentList 'advfirewall firewall add rule name=\"IES Attendance LAN 8765\" dir=in action=allow protocol=TCP localport=8765 profile=any' -Verb RunAs -Wait" >nul 2>&1
+        echo Requesting Windows Administrator permission once to allow ports 8765 & 8770 on same network...
+        powershell -NoProfile -Command "Start-Process -FilePath 'netsh' -ArgumentList 'advfirewall firewall add rule name=\"IES Attendance LAN 8765\" dir=in action=allow protocol=TCP localport=8765,8770 profile=any' -Verb RunAs -Wait" >nul 2>&1
     )
 )
 
