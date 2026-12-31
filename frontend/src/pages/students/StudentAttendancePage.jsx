@@ -290,7 +290,8 @@ export default function StudentAttendancePage({ userRole }) {
         </div>
       )}
 
-      {/* Top Section Title */}
+      {/* Top Section Title (hidden in clean Teacher view) */}
+      {!isTeacher && (
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-xs shrink-0">
@@ -352,6 +353,7 @@ export default function StudentAttendancePage({ userRole }) {
           </div>
         )}
       </div>
+      )}
 
       {!isTeacher && activeTab === "absentees" ? (
         <div className="bg-white border border-slate-200/80 rounded-xl shadow-2xs p-4 space-y-3">
@@ -478,8 +480,9 @@ export default function StudentAttendancePage({ userRole }) {
       ) : (
         <>
 
-      {/* KPI Summary Cards */}
-      <div className={`grid gap-3 ${isTeacher ? "grid-cols-3" : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"}`}>
+      {/* KPI Summary Cards (Admin/Staff only; kept ultra-clean for Teachers) */}
+      {!isTeacher && (
+      <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
         <div className="rounded-xl border border-blue-100 bg-gradient-to-br from-blue-50/90 to-white p-3.5 shadow-2xs flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-blue-100 text-blue-600 flex items-center justify-center shrink-0">
             <Users className="w-5 h-5" />
@@ -546,8 +549,52 @@ export default function StudentAttendancePage({ userRole }) {
           </>
         )}
       </div>
+      )}
 
-      {/* Rounded Filter & Action Toolbar */}
+      {/* Minimal Search + Save Bar for Teachers OR Full Toolbar for Admin */}
+      {isTeacher ? (
+        <div className="bg-white border border-slate-200/80 rounded-xl p-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 flex-1 min-w-[160px]">
+            {!singleAssignedClass && (
+              <select
+                value={divisionId}
+                onChange={(e) => setDivisionId(e.target.value)}
+                className="px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white text-xs font-bold text-slate-800"
+              >
+                {(clsObj?.divisions || []).map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search student name..."
+                className="w-full pl-9 pr-3 py-1.5 border border-slate-200 rounded-lg bg-slate-50/70 focus:bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+              />
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold text-slate-600 px-2 py-1 rounded-lg bg-slate-100">
+              P {summary.PRESENT} · A {summary.ABSENT}
+            </span>
+            <button
+              type="button"
+              disabled={saving || summary.marked === 0}
+              onClick={handleSave}
+              className="hidden sm:inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold shadow-xs"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {saving ? "Saving..." : `Save (${summary.marked}/${rows.length})`}
+            </button>
+          </div>
+        </div>
+      ) : (
       <div className="bg-white border border-slate-200/80 rounded-xl p-3.5 shadow-2xs space-y-3 text-sm">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2 flex-1">
@@ -691,6 +738,7 @@ export default function StudentAttendancePage({ userRole }) {
           )}
         </div>
       </div>
+      )}
 
       {/* Mobile / Tablet PWA Touch Cards */}
       <div className="md:hidden space-y-2.5">

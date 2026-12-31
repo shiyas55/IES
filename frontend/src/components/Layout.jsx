@@ -220,12 +220,13 @@ export default function Layout({
         />
       )}
 
-      {/* Rich Navy SaaS Sidebar */}
-      <aside
-        className={`fixed lg:static inset-y-0 left-0 z-40 w-60 shrink-0 h-full bg-gradient-to-b from-[#0a235a] via-[#0c1a3d] to-[#081229] text-slate-100 flex flex-col border-r border-blue-950/60 transition-transform duration-150 ${
-          sidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
-        }`}
-      >
+      {/* Rich Navy SaaS Sidebar (hidden completely for Class Teachers) */}
+      {!isTeacherOnly && (
+        <aside
+          className={`fixed lg:static inset-y-0 left-0 z-40 w-60 shrink-0 h-full bg-gradient-to-b from-[#0a235a] via-[#0c1a3d] to-[#081229] text-slate-100 flex flex-col border-r border-blue-950/60 transition-transform duration-150 ${
+            sidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
+          }`}
+        >
         <div className="px-3.5 py-3 border-b border-white/10 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <img
@@ -324,6 +325,7 @@ export default function Layout({
           </div>
         </div>
       </aside>
+      )}
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
@@ -426,7 +428,9 @@ export default function Layout({
                 type="button"
                 onClick={onLogout}
                 title="Sign Out"
-                className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+                className={`${
+                  isTeacherOnly ? "" : "lg:hidden"
+                } inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold`}
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>Sign Out</span>

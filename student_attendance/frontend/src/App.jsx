@@ -595,7 +595,8 @@ export default function App() {
           </div>
         </div>
 
-        {/* Class & Tab Selector Bar */}
+        {/* Class & Tab Selector Bar (hidden in clean 2-button Teacher view) */}
+        {user.role !== "TEACHER" && (
         <div className="max-w-lg mx-auto px-3.5 pb-2.5 flex items-center gap-2">
           {allDivisions.length > 1 && (
             <select
@@ -610,26 +611,22 @@ export default function App() {
               ))}
             </select>
           )}
-          {user.role !== "TEACHER" && (
-            <input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="bg-white/15 border border-white/20 text-white rounded-xl px-2.5 py-1 text-xs font-bold"
-            />
-          )}
+          <input
+            type="date"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+            className="bg-white/15 border border-white/20 text-white rounded-xl px-2.5 py-1 text-xs font-bold"
+          />
           <div className="flex bg-white/15 rounded-xl p-0.5 text-xs font-bold ml-auto shrink-0">
-            {user.role !== "TEACHER" && (
-              <button
-                type="button"
-                onClick={() => setTab("quick")}
-                className={`px-2.5 py-1 rounded-lg ${
-                  tab === "quick" ? "bg-white text-[#0a235a]" : "text-white/90"
-                }`}
-              >
-                Quick Mark
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setTab("quick")}
+              className={`px-2.5 py-1 rounded-lg ${
+                tab === "quick" ? "bg-white text-[#0a235a]" : "text-white/90"
+              }`}
+            >
+              Quick Mark
+            </button>
             <button
               type="button"
               onClick={() => setTab("mark")}
@@ -648,6 +645,7 @@ export default function App() {
             </button>
           </div>
         </div>
+        )}
       </header>
 
       <main className="max-w-lg mx-auto px-3 pt-3 space-y-3">
@@ -658,7 +656,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Live Counters Strip */}
+        {/* Live Counters Strip (Admin only; Teacher view goes straight to student list) */}
+        {user.role !== "TEACHER" && (
         <div className="grid grid-cols-4 gap-2 text-center">
           <div className="bg-white rounded-2xl p-2 border border-slate-200 shadow-2xs">
             <div className="text-[10px] font-bold uppercase text-slate-400">Present</div>
@@ -685,6 +684,7 @@ export default function App() {
             </div>
           </div>
         </div>
+        )}
 
         {tab === "quick" ? (
           <div className="space-y-3">
@@ -856,6 +856,7 @@ export default function App() {
                 )}
               </div>
 
+              {user.role !== "TEACHER" && (
               <div className="flex gap-1.5 overflow-x-auto pb-1">
                 {[
                   { id: "ALL", label: "All" },
@@ -878,6 +879,7 @@ export default function App() {
                   </button>
                 ))}
               </div>
+              )}
             </div>
 
             {/* Big Thumb-Friendly Student Cards */}
@@ -904,13 +906,15 @@ export default function App() {
                         <div className="text-[15px] font-extrabold text-slate-900 leading-snug">
                           {idx + 1}. {stu.full_name}
                         </div>
-                        <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-2">
-                          <span>Adm {stu.admission_number}</span>
-                          {stu.roll_number && <span>• Roll {stu.roll_number}</span>}
-                          {stu.parent_phone && <span>• {stu.parent_phone}</span>}
-                        </div>
+                        {user.role !== "TEACHER" && (
+                          <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-2">
+                            <span>Adm {stu.admission_number}</span>
+                            {stu.roll_number && <span>• Roll {stu.roll_number}</span>}
+                            {stu.parent_phone && <span>• {stu.parent_phone}</span>}
+                          </div>
+                        )}
                       </div>
-                      {(isAbsent || isLeave) && (
+                      {user.role !== "TEACHER" && (isAbsent || isLeave) && (
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 flex items-center gap-1 ${
                             stu.whatsapp_status === "SENT"
@@ -930,7 +934,7 @@ export default function App() {
                       )}
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className={`grid gap-2 ${user.role === "TEACHER" ? "grid-cols-2" : "grid-cols-3"}`}>
                       <button
                         type="button"
                         onClick={() => handleMarkLive(stu.student_id, "PRESENT")}
@@ -953,20 +957,22 @@ export default function App() {
                       >
                         <UserX className="w-4 h-4" /> Absent
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleMarkLive(stu.student_id, "LEAVE")}
-                        className={`min-h-[44px] rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 border active:scale-95 ${
-                          isLeave
-                            ? "bg-amber-500 text-white border-amber-500 shadow-sm"
-                            : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-amber-50"
-                        }`}
-                      >
-                        <CalendarClock className="w-4 h-4" /> Leave
-                      </button>
+                      {user.role !== "TEACHER" && (
+                        <button
+                          type="button"
+                          onClick={() => handleMarkLive(stu.student_id, "LEAVE")}
+                          className={`min-h-[44px] rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 border active:scale-95 ${
+                            isLeave
+                              ? "bg-amber-500 text-white border-amber-500 shadow-sm"
+                              : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-amber-50"
+                          }`}
+                        >
+                          <CalendarClock className="w-4 h-4" /> Leave
+                        </button>
+                      )}
                     </div>
 
-                    {isLeave && (
+                    {user.role !== "TEACHER" && isLeave && (
                       <input
                         type="text"
                         defaultValue={stu.remarks || ""}
