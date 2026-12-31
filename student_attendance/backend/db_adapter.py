@@ -182,9 +182,10 @@ class StorageAdapter:
                         FROM auth_user u
                         LEFT JOIN attendance_userprofile p ON p.user_id = u.id
                         WHERE LOWER(u.username) = LOWER(%s)
+                        ORDER BY (u.username = %s) DESC, u.is_active DESC, u.id DESC
                         LIMIT 1
                         """,
-                        (uname,),
+                        (uname, uname),
                     )
                     row = cur.fetchone()
                     if not row or not row[4]:
