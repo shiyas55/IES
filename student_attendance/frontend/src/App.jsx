@@ -484,7 +484,7 @@ export default function App() {
                 autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="e.g. 1a, kga, admin"
+                placeholder="e.g. 1A, 2B, LKGA, admin"
                 className="w-full px-3.5 py-3 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/30"
               />
             </div>
@@ -496,7 +496,7 @@ export default function App() {
                 autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter password"
+                placeholder="password"
                 className="w-full px-3.5 py-3 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/30"
               />
             </div>

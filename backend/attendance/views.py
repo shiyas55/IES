@@ -304,7 +304,9 @@ def login_view(request):
             {"detail": "Username and password are required."},
             status=status.HTTP_400_BAD_REQUEST,
         )
-    user = authenticate(request, username=username, password=password)
+    matched_user = User.objects.filter(username__iexact=username).first()
+    auth_username = matched_user.username if matched_user else username
+    user = authenticate(request, username=auth_username, password=password)
     if user is None:
         return Response(
             {"detail": "Invalid username or password."},
@@ -1682,18 +1684,18 @@ def user_detail_view(request, pk: int):
 def _suggest_division_username(div) -> str:
     import re as _re
 
-    cls_name = (div.school_class.name or "").strip().lower()
-    div_name = (div.name or "").strip().lower()
-    roman_map = {"i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10"}
-    div_clean = _re.sub(r"[^a-z0-9]+", "", div_name)
+    cls_name = (div.school_class.name or "").strip().upper()
+    div_name = (div.name or "").strip().upper()
+    roman_map = {"I": "1", "II": "2", "III": "3", "IV": "4", "V": "5", "VI": "6", "VII": "7", "VIII": "8", "IX": "9", "X": "10"}
+    div_clean = _re.sub(r"[^A-Z0-9]+", "", div_name)
     for rom, num in sorted(roman_map.items(), key=lambda kv: -len(kv[0])):
         if div_clean.startswith(rom) and len(div_clean) > len(rom):
             return f"{num}{div_clean[len(rom):]}"
-    cls_clean = _re.sub(r"^class\s*", "", cls_name)
-    cls_clean = _re.sub(r"[^a-z0-9]+", "", cls_clean)
+    cls_clean = _re.sub(r"^CLASS\s*", "", cls_name)
+    cls_clean = _re.sub(r"[^A-Z0-9]+", "", cls_clean)
     if div_clean.startswith(cls_clean):
         return div_clean
-    return f"{cls_clean}{div_clean}" or "teacher"
+    return f"{cls_clean}{div_clean}" or "TEACHER"
 
 
 @api_view(["POST"])
@@ -1705,7 +1707,7 @@ def class_teachers_setup_view(request):
     action = (request.data.get("action") or "upsert_one").lower()
 
     if action == "generate_samples":
-        default_pwd = str(request.data.get("default_password") or "1234").strip()
+        default_pwd = str(request.data.get("default_password") or "password").strip()
         if len(default_pwd) < 4:
             return Response({"detail": "Default passcode must be at least 4 characters."}, status=400)
 
