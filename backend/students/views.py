@@ -721,14 +721,9 @@ def _build_student_absent_whatsapp_message(stu: Student, target_date: date, stat
         tr_line = f"Class Teacher: {tr_name}{ph_txt}\n"
     return (
         f"Dear Parent,\n\n"
-        f"Student Absence Alert:\n"
-        f"Student: {stu.full_name}\n"
-        f"Admission No: {stu.admission_number}\n"
-        f"Class: {cls_label}\n"
-        f"Date: {target_date.strftime('%d/%m/%Y')}\n"
-        f"Status: {status_label}\n"
+        f"Your child *{stu.full_name}* ({cls_label}) is marked *{status_label}* today ({target_date.strftime('%d/%m/%Y')}).\n\n"
+        f"If your child is NOT absent, please inform the School Office or Class Teacher.\n"
         f"{tr_line}\n"
-        f"Please inform/contact the class teacher if on leave or for any query.\n"
         f"Irshad English School, Melattur"
     )
 

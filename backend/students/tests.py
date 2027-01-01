@@ -777,6 +777,8 @@ class GJSchoolStudentSyncTests(TestCase):
                 self.assertEqual(parent_send.status_code, 200)
                 self.assertEqual(parent_send.json()["sent_count"], 1)
                 sent_body = p_send.call_args[0][2]
+                self.assertIn("marked *ABSENT* today", sent_body)
+                self.assertIn("If your child is NOT absent, please inform the School Office or Class Teacher.", sent_body)
                 self.assertIn("Class Teacher: V-A Teacher (9496000011)", sent_body)
 
         # Admin assigns teacher + phone by class via /api/users/class-teachers/

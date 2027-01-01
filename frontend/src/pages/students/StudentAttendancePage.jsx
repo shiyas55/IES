@@ -1138,6 +1138,17 @@ export default function StudentAttendancePage({ userRole }) {
             )}
           </div>
 
+          <div className="border border-emerald-200 bg-emerald-50/50 rounded-xl p-3 text-xs space-y-1.5">
+            <div className="font-bold text-emerald-950 flex items-center gap-1.5">
+              <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Parent Absent WhatsApp Message Template</span>
+            </div>
+            <pre className="text-[11px] leading-relaxed bg-white border border-emerald-200/80 rounded-lg p-2.5 whitespace-pre-wrap font-sans text-slate-800">
+              {absentRows[0]?.message_preview ||
+                `Dear Parent,\n\nYour child *[Student Name]* ([Class]) is marked *ABSENT* today (${activeDate}).\n\nIf your child is NOT absent, please inform the School Office or Class Teacher.\nClass Teacher: [Teacher Name] ([Teacher Phone])\n\nIrshad English School, Melattur`}
+            </pre>
+          </div>
+
           {confirmData && (
             <div
               className={`border rounded-xl p-3 space-y-2 text-xs ${
