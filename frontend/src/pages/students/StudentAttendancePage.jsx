@@ -61,6 +61,7 @@ export default function StudentAttendancePage({ userRole }) {
   const [staffEmployees, setStaffEmployees] = useState([]);
   const [assignDrafts, setAssignDrafts] = useState({});
   const [savingAssignId, setSavingAssignId] = useState("");
+  const [teacherConfirmOpen, setTeacherConfirmOpen] = useState(false);
 
   const refreshClasses = () =>
     studentsApi.classes().then((cls) => {
@@ -418,14 +419,23 @@ export default function StudentAttendancePage({ userRole }) {
     setRows((prev) => prev.map((row) => ({ ...row, draftStatus: "PRESENT" })));
   };
 
+  const teacherAbsentRows = useMemo(
+    () => rows.filter((r) => r.draftStatus === "ABSENT"),
+    [rows]
+  );
+
   const handleSave = async () => {
-    const validStatuses = isTeacher ? ["PRESENT", "ABSENT"] : ["PRESENT", "ABSENT", "LEAVE", "LATE"];
+    if (isTeacher) {
+      if (rows.length === 0) return;
+      setTeacherConfirmOpen(true);
+      return;
+    }
     const entriesToSave = rows
-      .filter((r) => validStatuses.includes(r.draftStatus))
+      .filter((r) => ["PRESENT", "ABSENT", "LEAVE", "LATE"].includes(r.draftStatus))
       .map((r) => ({
         student_id: r.student_id,
         status: r.draftStatus,
-        remarks: isTeacher ? "" : r.draftRemarks,
+        remarks: r.draftRemarks,
       }));
     if (entriesToSave.length === 0) {
       alert("Select Present or Absent for at least one student first.");
@@ -436,16 +446,41 @@ export default function StudentAttendancePage({ userRole }) {
     try {
       const res = await studentsApi.markAttendance({
         date: activeDate,
-        queue_absent_whatsapp: isTeacher ? false : queueWa,
+        queue_absent_whatsapp: queueWa,
         entries: entriesToSave,
       });
       setMsg(
-        isTeacher
-          ? `Saved attendance for ${res.saved_count} students (synced live).`
-          : `Saved attendance for ${res.saved_count} students · WhatsApp absence alerts queued: ${res.whatsapp_queued_count}.`
+        `Saved attendance for ${res.saved_count} students · WhatsApp absence alerts queued: ${res.whatsapp_queued_count}.`
       );
       loadList();
-      if (!isTeacher) loadAbsentees(false);
+      loadAbsentees(false);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const confirmAndSaveTeacherAttendance = async () => {
+    if (rows.length === 0) return;
+    const entriesToSave = rows.map((r) => ({
+      student_id: r.student_id,
+      status: r.draftStatus === "ABSENT" ? "ABSENT" : "PRESENT",
+      remarks: "",
+    }));
+    const absentCount = entriesToSave.filter((e) => e.status === "ABSENT").length;
+    const presentCount = entriesToSave.length - absentCount;
+    setSaving(true);
+    setMsg("");
+    try {
+      await studentsApi.markAttendance({
+        date: activeDate,
+        queue_absent_whatsapp: false,
+        entries: entriesToSave,
+      });
+      setTeacherConfirmOpen(false);
+      setMsg(`Saved live! Present: ${presentCount} · Absent: ${absentCount} (Synced to Cloud & School PC).`);
+      loadList();
     } catch (err) {
       alert(err.message);
     } finally {
@@ -1165,16 +1200,16 @@ export default function StudentAttendancePage({ userRole }) {
           </div>
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold text-slate-600 px-2 py-1 rounded-lg bg-slate-100">
-              P {summary.PRESENT} · A {summary.ABSENT}
+              P {rows.length - teacherAbsentRows.length} · A {teacherAbsentRows.length}
             </span>
             <button
               type="button"
-              disabled={saving || summary.marked === 0}
+              disabled={saving || rows.length === 0}
               onClick={handleSave}
               className="hidden sm:inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold shadow-xs"
             >
               <Save className="w-3.5 h-3.5" />
-              {saving ? "Saving..." : `Save (${summary.marked}/${rows.length})`}
+              {saving ? "Saving..." : `Confirm Absent List (${teacherAbsentRows.length})`}
             </button>
           </div>
         </div>
@@ -1676,12 +1711,12 @@ export default function StudentAttendancePage({ userRole }) {
           } inset-x-0 z-20 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-3 shadow-lg`}
         >
           <div className="text-sm font-bold text-slate-800">
-            P: <span className="text-emerald-700">{summary.PRESENT}</span> · A:{" "}
-            <span className="text-red-700">{summary.ABSENT}</span>
+            P: <span className="text-emerald-700">{isTeacher ? rows.length - teacherAbsentRows.length : summary.PRESENT}</span> · A:{" "}
+            <span className="text-red-700">{isTeacher ? teacherAbsentRows.length : summary.ABSENT}</span>
           </div>
           <button
             type="button"
-            disabled={saving || summary.marked === 0}
+            disabled={saving || (isTeacher ? rows.length === 0 : summary.marked === 0)}
             onClick={handleSave}
             className="inline-flex items-center justify-center gap-1.5 px-5 py-3 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-bold rounded-xl min-h-[44px] shadow-xs"
           >
@@ -1689,9 +1724,110 @@ export default function StudentAttendancePage({ userRole }) {
             {saving
               ? "Saving..."
               : isTeacher
-              ? `Save (${summary.marked}/${rows.length})`
+              ? `Confirm Absent (${teacherAbsentRows.length})`
               : `Save Attendance (${summary.marked})`}
           </button>
+        </div>
+      )}
+
+      {/* Teacher Absent List Confirmation Popup Modal */}
+      {isTeacher && teacherConfirmOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-4 py-3.5 bg-slate-900 text-white flex items-center justify-between">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold">
+                  Confirm Absent List · {assignedLabel}
+                </h3>
+                <p className="text-[11px] text-slate-300">
+                  Date: {activeDate} · Tap Confirm to save live
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTeacherConfirmOpen(false)}
+                className="p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/10"
+                aria-label="Close"
+              >
+                <XCircle className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3">
+              <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                <div className="rounded-xl bg-slate-100 py-2 px-2">
+                  <div className="text-slate-500">Total</div>
+                  <div className="text-base font-bold text-slate-900">{rows.length}</div>
+                </div>
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 py-2 px-2">
+                  <div className="text-emerald-700">Present</div>
+                  <div className="text-base font-bold text-emerald-800">
+                    {rows.length - teacherAbsentRows.length}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-red-50 border border-red-200 py-2 px-2">
+                  <div className="text-red-700">Absent</div>
+                  <div className="text-base font-bold text-red-800">{teacherAbsentRows.length}</div>
+                </div>
+              </div>
+
+              <div className="text-[11px] text-slate-600 bg-blue-50 border border-blue-100 rounded-lg px-3 py-2">
+                Other <strong>{rows.length - teacherAbsentRows.length}</strong> unmarked/present students will be saved as{" "}
+                <strong className="text-emerald-700">Present</strong> automatically.
+              </div>
+
+              {teacherAbsentRows.length === 0 ? (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-5 text-center space-y-1">
+                  <div className="text-sm font-bold text-emerald-800">No Absent Students</div>
+                  <div className="text-xs text-emerald-700">
+                    All {rows.length} students in {assignedLabel} will be saved as Present.
+                  </div>
+                </div>
+              ) : (
+                <div className="border border-red-200 rounded-xl overflow-hidden">
+                  <div className="px-3 py-2 bg-red-50 border-b border-red-200 text-xs font-bold text-red-900">
+                    Absent Students ({teacherAbsentRows.length})
+                  </div>
+                  <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
+                    {teacherAbsentRows.map((st, i) => (
+                      <div key={st.student_id} className="px-3 py-2.5 flex items-center justify-between gap-2">
+                        <div className="text-xs sm:text-sm font-bold text-slate-900">
+                          {i + 1}. {st.full_name}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setRowStatus(st.student_id, "PRESENT")}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-semibold shrink-0"
+                        >
+                          Make Present
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center gap-2.5">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setTeacherConfirmOpen(false)}
+                className="flex-1 py-2.5 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs sm:text-sm font-bold"
+              >
+                Back / Edit
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={confirmAndSaveTeacherAttendance}
+                className="flex-2 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 shadow-xs"
+              >
+                <Check className="w-4 h-4" />
+                {saving ? "Saving Live..." : "Confirm & Save Live"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
         </>
