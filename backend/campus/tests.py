@@ -82,6 +82,7 @@ class LocalCampus3DTests(TestCase):
         self.assertGreaterEqual(len(data["official_staff"]), 1)
 
         p1 = BellPeriod.objects.filter(is_break=False).order_by("order_index").first()
+        p2 = BellPeriod.objects.filter(is_break=False).order_by("order_index")[1]
         slot_res = self.client.post(
             "/api/campus/timetable/slot/",
             {
@@ -94,8 +95,20 @@ class LocalCampus3DTests(TestCase):
             format="json",
         )
         self.assertEqual(slot_res.status_code, 200)
+        # emp2 teaches English in this same class in Period 2, and is FREE in Period 1
+        self.client.post(
+            "/api/campus/timetable/slot/",
+            {
+                "room_id": class_room["id"],
+                "period_id": str(p2.id),
+                "day_of_week": "ALL",
+                "teacher_id": self.emp2.id,
+                "subject": "English",
+            },
+            format="json",
+        )
 
-        # Mark emp1 on Leave -> class room becomes NO_TEACHER_ABSENT
+        # Mark emp1 on Leave -> class room becomes NO_TEACHER_ABSENT & leave_duties lists free match
         lv_res = self.client.post(
             "/api/campus/mark-teacher-leave/",
             {"date": today_str, "teacher_id": self.emp1.id, "status": "L"},
@@ -107,8 +120,15 @@ class LocalCampus3DTests(TestCase):
         r2 = next(r for r in res2["rooms"] if r["id"] == class_room["id"])
         self.assertEqual(r2["alert_state"], "NO_TEACHER_ABSENT")
         self.assertEqual(res2["counts"]["no_teacher_absent"], 1)
+        self.assertEqual(res2["counts"]["leave_duties_pending"], 1)
+        duty = res2["leave_duties"][0]
+        self.assertEqual(duty["status"], "NEEDS_SUB")
+        cand = next(c for c in duty["free_candidates"] if c["id"] == self.emp2.id)
+        self.assertTrue(cand["is_free"])
+        self.assertTrue(cand["same_subject"])
+        self.assertTrue(cand["teaches_this_class"])
 
-        # Assign emp2 as substitute -> class room becomes SUBSTITUTE_ACTIVE
+        # Assign emp2 as substitute -> class room becomes SUBSTITUTE_ACTIVE & leave duty becomes COVERED
         sub_res = self.client.post(
             "/api/campus/assign-substitute/",
             {
@@ -126,6 +146,8 @@ class LocalCampus3DTests(TestCase):
         r3 = next(r for r in res3["rooms"] if r["id"] == class_room["id"])
         self.assertEqual(r3["alert_state"], "SUBSTITUTE_ACTIVE")
         self.assertEqual(r3["substitute_teacher"]["id"], self.emp2.id)
+        self.assertEqual(res3["counts"]["leave_duties_pending"], 0)
+        self.assertEqual(res3["leave_duties"][0]["status"], "COVERED")
 
         # Vercel environment guard strictly blocks campus endpoints (Local PC only)
         with patch.dict("os.environ", {"VERCEL": "1"}):

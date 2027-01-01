@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Bell, Box, Building2, Plus, Save, Trash2 } from "lucide-react";
+import { Bell, Building2, LayoutGrid, Plus, Save, Trash2 } from "lucide-react";
 import { campusApi } from "../../api/storeClient";
 
 export default function SchoolTimetablePage({ userRole, onOpen3D }) {
@@ -129,7 +129,7 @@ export default function SchoolTimetablePage({ userRole, onOpen3D }) {
             School Bell Schedule, Rooms &amp; Teacher Timetable (Local PC)
           </h2>
           <p className="text-xs text-slate-500">
-            Assign which teacher &amp; subject is in each classroom or lab at every bell period, or add/edit Labs, Office, and 3D coordinates.
+            Assign which teacher &amp; subject is in each classroom or lab at every bell period, or add/edit Labs, Office &amp; Store rooms.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -157,7 +157,7 @@ export default function SchoolTimetablePage({ userRole, onOpen3D }) {
               onClick={onOpen3D}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold"
             >
-              <Box className="w-3.5 h-3.5" /> Open 3D Plan
+              <LayoutGrid className="w-3.5 h-3.5" /> Open Class &amp; Sub Duty
             </button>
           )}
         </div>

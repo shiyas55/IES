@@ -279,21 +279,74 @@ def build_live_campus_state(
         .order_by("floor", "pos_z", "pos_x", "name")
     )
 
+    # Build full-day timetable & substitution maps across all periods so we know:
+    # 1) Every teacher's subjects, classes taught, and total duties today
+    # 2) Busy vs Free teachers per period
+    # 3) All duties belonging to Absent / On-Leave teachers across the whole day
+    all_day_slots = list(
+        ClassTimetableSlot.objects.filter(day_of_week__in=["ALL", day_code], period__is_active=True)
+        .select_related("room", "period", "teacher", "teacher__department")
+        .order_by("period__order_index", "room__floor", "room__name")
+    )
+    resolved_slots: dict[tuple[str, str], ClassTimetableSlot] = {}
+    for sl in all_day_slots:
+        sk = (str(sl.room_id), str(sl.period_id))
+        if sk not in resolved_slots or sl.day_of_week == day_code:
+            resolved_slots[sk] = sl
+
+    all_day_subs: dict[tuple[str, str], TeacherSubstitution] = {
+        (str(sub.room_id), str(sub.period_id)): sub
+        for sub in TeacherSubstitution.objects.filter(date=target_date)
+        .select_related("original_teacher", "original_teacher__department", "substitute_teacher", "substitute_teacher__department")
+    }
+
+    teacher_subjects: dict[int, set[str]] = {}
+    teacher_room_ids: dict[int, set[str]] = {}
+    teacher_duties_count: dict[int, int] = {}
+    busy_by_period: dict[str, dict[int, tuple[str, str]]] = {}
+
+    for (rk, pk), sl in resolved_slots.items():
+        if sl.teacher_id:
+            if sl.subject and sl.subject.strip().lower() not in ("class teacher hour",):
+                teacher_subjects.setdefault(sl.teacher_id, set()).add(sl.subject.strip())
+            teacher_room_ids.setdefault(sl.teacher_id, set()).add(rk)
+            sub = all_day_subs.get((rk, pk))
+            eff_tid = sub.substitute_teacher_id if (sub and sub.substitute_teacher_id) else sl.teacher_id
+            teacher_duties_count[eff_tid] = teacher_duties_count.get(eff_tid, 0) + 1
+            eff_att = att_map.get(eff_tid)
+            eff_lv = leave_map.get(eff_tid)
+            if not eff_lv and (not eff_att or eff_att.status_code not in ("A", "L")):
+                busy_by_period.setdefault(pk, {})[eff_tid] = (
+                    sl.room.name if sl.room else "",
+                    sl.subject or "",
+                )
+    for (rk, pk), sub in all_day_subs.items():
+        if (rk, pk) not in resolved_slots and sub.substitute_teacher_id:
+            tid = sub.substitute_teacher_id
+            teacher_duties_count[tid] = teacher_duties_count.get(tid, 0) + 1
+            eff_att = att_map.get(tid)
+            eff_lv = leave_map.get(tid)
+            if not eff_lv and (not eff_att or eff_att.status_code not in ("A", "L")):
+                r_obj = next((r for r in rooms if str(r.id) == rk), None)
+                busy_by_period.setdefault(pk, {})[tid] = (r_obj.name if r_obj else "", "Sub Duty")
+
+    active_pk = str(active_period.id) if active_period else ""
+    busy_map: dict[int, str] = {
+        tid: pair[0] for tid, pair in busy_by_period.get(active_pk, {}).items()
+    }
+    busy_subj_map: dict[int, str] = {
+        tid: pair[1] for tid, pair in busy_by_period.get(active_pk, {}).items()
+    }
+
     slots_by_room: dict[str, ClassTimetableSlot] = {}
     subs_by_room: dict[str, TeacherSubstitution] = {}
     if active_period:
-        for sl in (
-            ClassTimetableSlot.objects.filter(period=active_period, day_of_week__in=["ALL", day_code])
-            .select_related("teacher", "teacher__department")
-        ):
-            rk = str(sl.room_id)
-            if rk not in slots_by_room or sl.day_of_week == day_code:
+        for (rk, pk), sl in resolved_slots.items():
+            if pk == active_pk:
                 slots_by_room[rk] = sl
-        for sub in (
-            TeacherSubstitution.objects.filter(date=target_date, period=active_period)
-            .select_related("original_teacher", "original_teacher__department", "substitute_teacher", "substitute_teacher__department")
-        ):
-            subs_by_room[str(sub.room_id)] = sub
+        for (rk, pk), sub in all_day_subs.items():
+            if pk == active_pk:
+                subs_by_room[rk] = sub
 
     # Student counts + today's StudentAttendance counts per division
     div_ids = [r.division_id for r in rooms if r.division_id]
@@ -318,21 +371,6 @@ def build_live_campus_state(
             late=Count("id", filter=Q(status=StudentAttendance.STATUS_LATE)),
         )
     }
-
-    # Build busy teacher map for selected period so substitute picker prioritizes FREE present teachers
-    busy_map: dict[int, str] = {}
-    for room in rooms:
-        rk = str(room.id)
-        sub = subs_by_room.get(rk)
-        slot = slots_by_room.get(rk)
-        eff = (sub.substitute_teacher if sub and sub.substitute_teacher else None) or (
-            slot.teacher if slot and slot.teacher else None
-        )
-        if eff:
-            eff_att = att_map.get(eff.id)
-            eff_lv = leave_map.get(eff.id)
-            if not eff_lv and (not eff_att or eff_att.status_code not in ("A", "L")):
-                busy_map[eff.id] = room.name
 
     # Official / non-teaching staff list for Office / Store / Principal rooms
     official_staff = [_serialize_teacher(e, att_map, leave_map, busy_map) for e in employees if _is_official_employee(e)]
@@ -433,7 +471,89 @@ def build_live_campus_state(
         if alert_state in ("NO_TEACHER_ABSENT", "NO_TEACHER_UNASSIGNED"):
             no_teacher_alerts.append(item)
 
-    teachers_directory = [_serialize_teacher(e, att_map, leave_map, busy_map) for e in employees]
+    def _build_free_candidates(target_room_id: str, target_period_id: str, target_subject: str) -> list[dict[str, Any]]:
+        subj_low = (target_subject or "").strip().lower()
+        period_busy = busy_by_period.get(str(target_period_id), {})
+        cands = []
+        for emp in employees:
+            if _is_official_employee(emp):
+                continue
+            t_ser = _serialize_teacher(emp, att_map, leave_map)
+            if not t_ser or t_ser["is_absent_or_leave"]:
+                continue
+            b_pair = period_busy.get(emp.id)
+            is_free = b_pair is None
+            subjs = sorted(teacher_subjects.get(emp.id, set()))
+            teaches_cls = str(target_room_id) in teacher_room_ids.get(emp.id, set())
+            same_subj = bool(
+                subj_low
+                and subj_low not in ("class teacher hour", "classroom")
+                and any(subj_low in s.lower() or s.lower() in subj_low for s in subjs)
+            )
+            cands.append({
+                **t_ser,
+                "is_free": is_free,
+                "busy_in_period": b_pair[0] if b_pair else "",
+                "subjects": subjs,
+                "teaches_this_class": teaches_cls,
+                "same_subject": same_subj,
+                "duties_today_count": teacher_duties_count.get(emp.id, 0),
+            })
+        cands.sort(
+            key=lambda x: (
+                0 if x["is_free"] else 1,
+                0 if (x["teaches_this_class"] and x["same_subject"]) else (1 if x["same_subject"] else (2 if x["teaches_this_class"] else 3)),
+                x["duties_today_count"],
+                x["full_name"],
+            )
+        )
+        return cands
+
+    teachers_directory = []
+    for emp in employees:
+        t_ser = _serialize_teacher(emp, att_map, leave_map, busy_map)
+        if not t_ser:
+            continue
+        t_ser["subjects"] = sorted(teacher_subjects.get(emp.id, set()))
+        t_ser["teaches_room_ids"] = sorted(teacher_room_ids.get(emp.id, set()))
+        t_ser["duties_today_count"] = teacher_duties_count.get(emp.id, 0)
+        t_ser["busy_subject"] = busy_subj_map.get(emp.id, "")
+        t_ser["is_official"] = _is_official_employee(emp)
+        t_ser["is_free_now"] = bool(not t_ser["is_absent_or_leave"] and not t_ser["busy_room"])
+        teachers_directory.append(t_ser)
+
+    # Full-day Leave Teachers & All Their Duties (with Free Teacher check per period & subject)
+    leave_duties = []
+    for (rk, pk), sl in sorted(
+        resolved_slots.items(),
+        key=lambda kv: (kv[1].period.order_index if kv[1].period else 99, kv[1].room.floor if kv[1].room else 0, kv[1].room.name if kv[1].room else ""),
+    ):
+        if not sl.period or sl.period.is_break or not sl.teacher:
+            continue
+        t_ser = _serialize_teacher(sl.teacher, att_map, leave_map, busy_map)
+        if not t_ser or not t_ser["is_absent_or_leave"]:
+            continue
+        sub = all_day_subs.get((rk, pk))
+        sub_ser = _serialize_teacher(sub.substitute_teacher, att_map, leave_map, busy_map) if (sub and sub.substitute_teacher) else None
+        leave_duties.append({
+            "slot_key": f"{rk}:{pk}",
+            "room_id": rk,
+            "room_name": sl.room.name if sl.room else "",
+            "floor": sl.room.floor if sl.room else 0,
+            "period_id": pk,
+            "period_name": sl.period.name,
+            "start_time": sl.period.start_time,
+            "end_time": sl.period.end_time,
+            "subject": sl.subject or "Class Hour",
+            "leave_teacher": t_ser,
+            "substitute_teacher": sub_ser,
+            "status": "COVERED" if sub_ser else "NEEDS_SUB",
+            "free_candidates": _build_free_candidates(rk, pk, sl.subject or ""),
+        })
+
+    leave_teachers_today = [
+        t for t in teachers_directory if t["is_absent_or_leave"] and not t["is_official"]
+    ]
 
     return {
         "is_local_pc": True,
@@ -466,6 +586,8 @@ def build_live_campus_state(
         ],
         "rooms": room_payloads,
         "no_teacher_alerts": no_teacher_alerts,
+        "leave_duties": leave_duties,
+        "leave_teachers_today": leave_teachers_today,
         "counts": {
             "total_rooms": len(room_payloads),
             "classrooms": sum(1 for r in room_payloads if r["room_type"] == CampusRoom.TYPE_CLASSROOM),
@@ -473,6 +595,9 @@ def build_live_campus_state(
             "substitute_active": sum(1 for r in room_payloads if r["alert_state"] == "SUBSTITUTE_ACTIVE"),
             "no_teacher_absent": sum(1 for r in room_payloads if r["alert_state"] == "NO_TEACHER_ABSENT"),
             "no_teacher_unassigned": sum(1 for r in room_payloads if r["alert_state"] == "NO_TEACHER_UNASSIGNED"),
+            "leave_duties_total": len(leave_duties),
+            "leave_duties_pending": sum(1 for d in leave_duties if d["status"] == "NEEDS_SUB"),
+            "free_teachers_now": sum(1 for t in teachers_directory if t["is_free_now"] and not t["is_official"]),
         },
         "teachers_directory": teachers_directory,
         "official_staff": official_staff,

@@ -35,7 +35,7 @@ import {
   Download,
   Share,
   Smartphone,
-  Box,
+  LayoutGrid,
   Bell,
 } from "lucide-react";
 
@@ -79,7 +79,7 @@ export const STORE_NAV_ITEMS = [
 ];
 
 export const CAMPUS_NAV_ITEMS = [
-  { id: "campus_3d", label: "3D School Live Plan", icon: Box, portal: "campus", path: "/campus/3d" },
+  { id: "campus_3d", label: "Class & Sub Duty", icon: LayoutGrid, portal: "campus", path: "/campus/plan" },
   { id: "campus_timetable", label: "Bell & Timetable", icon: Bell, portal: "campus", path: "/campus/timetable" },
 ];
 
@@ -240,7 +240,7 @@ export default function Layout({
     { id: "store", label: "Store", icon: ShoppingBag },
     { id: "students", label: "Students", icon: GraduationCap },
     { id: "attendance", label: "Staff", icon: CalendarCheck },
-    ...(isLocalPc ? [{ id: "campus", label: "School 3D", icon: Box }] : []),
+    ...(isLocalPc ? [{ id: "campus", label: "School Plan", icon: Building2 }] : []),
   ].filter((p) => allowedItems.some((item) => item.portal === p.id));
 
   const visibleNavItems = allowedItems.filter((item) => item.portal === activePortal);
@@ -271,7 +271,7 @@ export default function Layout({
       : activePortal === "students"
       ? "Students"
       : activePortal === "campus"
-      ? "School 3D Plan (Local PC)"
+      ? "School Plan & Sub Duty (Local PC)"
       : "Attendance";
 
   return (
@@ -307,7 +307,7 @@ export default function Layout({
                   : activePortal === "students"
                   ? "Central Student ERP"
                   : activePortal === "campus"
-                  ? "3D School Plan (Local PC)"
+                  ? "Class & Sub Duty (Local PC)"
                   : "Melattur · Attendance ERP"}
               </p>
             </div>

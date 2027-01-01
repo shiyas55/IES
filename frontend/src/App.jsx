@@ -52,6 +52,10 @@ function detectLoginPortal(pathname) {
 function pageIdFromPath(pathname, role, isLocalPc = true) {
   const clean = (pathname || "/").replace(/\/+$/, "") || "/";
   const allowed = getAllowedNavItems(role, isLocalPc);
+  if (clean === "/campus/3d") {
+    const planItem = allowed.find((item) => item.id === "campus_3d");
+    if (planItem) return planItem.id;
+  }
   const byPath = allowed.find((item) => item.path === clean);
   if (byPath) return byPath.id;
   if (role === "REPORT_VIEWER") return "reports";
