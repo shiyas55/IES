@@ -766,6 +766,19 @@ class GJSchoolStudentSyncTests(TestCase):
             1,
         )
 
+        # Parent Absent WhatsApp message includes assigned Class Teacher's name & number
+        with patch("attendance.services.whatsapp_service.get_whatsapp_bridge_status", return_value={"connected": True}):
+            with patch("attendance.services.whatsapp_service._send_via_qr_bridge", return_value=(True, "msg-p1", "")) as p_send:
+                parent_send = self.client.post(
+                    "/api/students/attendance/send-absent-whatsapp/",
+                    {"date": today_str, "student_ids": [str(s1.id)]},
+                    format="json",
+                )
+                self.assertEqual(parent_send.status_code, 200)
+                self.assertEqual(parent_send.json()["sent_count"], 1)
+                sent_body = p_send.call_args[0][2]
+                self.assertIn("Class Teacher: V-A Teacher (9496000011)", sent_body)
+
         # Admin assigns teacher + phone by class via /api/users/class-teachers/
         d5b = Division.objects.create(school_class=c5, name="V-B")
         assign_res = self.client.post(

@@ -706,8 +706,19 @@ def student_attendance_list_view(request):
     return Response({"date": target_date.isoformat(), "rows": rows})
 
 
-def _build_student_absent_whatsapp_message(stu: Student, target_date: date) -> str:
+def _build_student_absent_whatsapp_message(stu: Student, target_date: date, status_label: str = "ABSENT") -> str:
     cls_label = f"{stu.current_class.name if stu.current_class else ''} {stu.division.name if stu.division else ''}".strip()
+    div_obj = getattr(stu, "division", None)
+    tr_user = getattr(div_obj, "class_teacher", None) if div_obj else None
+    tr_name = ""
+    tr_phone = ""
+    if tr_user:
+        tr_name = f"{tr_user.first_name} {tr_user.last_name}".strip() or tr_user.username
+        tr_phone = _safe_user_phone(tr_user)
+    tr_line = ""
+    if tr_name or tr_phone:
+        ph_txt = f" ({tr_phone})" if tr_phone else ""
+        tr_line = f"Class Teacher: {tr_name}{ph_txt}\n"
     return (
         f"Dear Parent,\n\n"
         f"Student Absence Alert:\n"
@@ -715,8 +726,9 @@ def _build_student_absent_whatsapp_message(stu: Student, target_date: date) -> s
         f"Admission No: {stu.admission_number}\n"
         f"Class: {cls_label}\n"
         f"Date: {target_date.strftime('%d/%m/%Y')}\n"
-        f"Status: ABSENT\n\n"
-        f"Please inform the class teacher if on leave.\n"
+        f"Status: {status_label}\n"
+        f"{tr_line}\n"
+        f"Please inform/contact the class teacher if on leave or for any query.\n"
         f"Irshad English School, Melattur"
     )
 
@@ -957,7 +969,15 @@ def student_absentees_list_view(request):
         cloud_sync = _try_sync_student_attendance_cloud(days_back=7)
 
     qs = (
-        StudentAttendance.objects.select_related("student", "school_class", "division", "student__guardian")
+        StudentAttendance.objects.select_related(
+            "student",
+            "school_class",
+            "division",
+            "division__class_teacher",
+            "student__division",
+            "student__division__class_teacher",
+            "student__guardian",
+        )
         .filter(attendance_date=target_date, status=StudentAttendance.STATUS_ABSENT, student__status=Student.STATUS_ACTIVE)
         .order_by("school_class__display_order", "division__name", "student__full_name")
     )
@@ -982,6 +1002,13 @@ def student_absentees_list_view(request):
         idem_key = f"STU_ABSENT:{stu.id}:{target_date.isoformat()}"
         log = logs_by_key.get(idem_key)
         wa_status = log.status if log else ("QUEUED" if rec.whatsapp_queued else "PENDING")
+        div_obj = rec.division or stu.division
+        tr_user = getattr(div_obj, "class_teacher", None) if div_obj else None
+        tr_name = ""
+        tr_phone = ""
+        if tr_user:
+            tr_name = f"{tr_user.first_name} {tr_user.last_name}".strip() or tr_user.username
+            tr_phone = _safe_user_phone(tr_user)
         rows.append({
             "attendance_id": str(rec.id),
             "student_id": str(stu.id),
@@ -989,12 +1016,15 @@ def student_absentees_list_view(request):
             "full_name": stu.full_name,
             "class_name": rec.school_class.name if rec.school_class else (stu.current_class.name if stu.current_class else ""),
             "division_name": rec.division.name if rec.division else (stu.division.name if stu.division else ""),
+            "teacher_name": tr_name,
+            "teacher_phone": tr_phone,
             "guardian_phone": wa_raw,
             "whatsapp_phone": wa_phone,
             "marked_by": rec.marked_by_username or "teacher",
             "updated_at": rec.updated_at.isoformat() if rec.updated_at else "",
             "wa_status": wa_status,
             "wa_error": log.error_message if (log and log.status == WhatsAppDeliveryLog.STATUS_FAILED) else "",
+            "message_preview": _build_student_absent_whatsapp_message(stu, target_date),
         })
 
     return Response({
@@ -1039,7 +1069,14 @@ def send_student_absent_whatsapp_view(request):
     force = bool(request.data.get("force", False))
 
     qs = (
-        StudentAttendance.objects.select_related("student", "school_class", "division", "student__guardian")
+        StudentAttendance.objects.select_related(
+            "student",
+            "school_class",
+            "division",
+            "student__division",
+            "student__division__class_teacher",
+            "student__guardian",
+        )
         .filter(attendance_date=target_date, status=StudentAttendance.STATUS_ABSENT, student__status=Student.STATUS_ACTIVE)
     )
     if student_ids:

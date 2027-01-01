@@ -1246,7 +1246,12 @@ export default function StudentAttendancePage({ userRole }) {
                         <div className="text-[10px] text-slate-400 font-mono">{r.admission_number}</div>
                       </td>
                       <td className="px-3 py-2 font-medium text-slate-700 whitespace-nowrap">
-                        {formatClassDiv(r.class_name, r.division_name)}
+                        <div>{formatClassDiv(r.class_name, r.division_name)}</div>
+                        {(r.teacher_name || r.teacher_phone) && (
+                          <div className="text-[10px] text-slate-500 font-normal">
+                            Tr: {r.teacher_name || "—"} {r.teacher_phone ? `(${r.teacher_phone})` : ""}
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2 font-mono text-slate-700">{r.guardian_phone || "—"}</td>
                       <td className="px-3 py-2 text-slate-600">{r.marked_by}</td>
