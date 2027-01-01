@@ -52,6 +52,16 @@ def _match_employee_for_user(user, emp_list: list[Employee]) -> Employee | None:
     return None
 
 
+def _is_official_employee(emp: Employee) -> bool:
+    dname = (emp.department.name if emp.department else "").lower().strip()
+    desig = (emp.designation or "").lower().strip()
+    if "non" in dname or any(k in dname for k in ("office", "admin", "store", "support")):
+        return True
+    if any(k in desig for k in ("principal", "office", "clerk", "account", "store", "peon", "lab")):
+        return True
+    return False
+
+
 def _floor_for_class_order(display_order: int, class_name: str) -> int:
     cname = (class_name or "").upper()
     if "LKG" in cname or "UKG" in cname or display_order <= 2:
@@ -79,15 +89,7 @@ def ensure_campus_bootstrapped() -> None:
         )
 
     all_emps = list(Employee.objects.filter(is_active=True).select_related("department").order_by("full_name"))
-    official_emps = [
-        e
-        for e in all_emps
-        if (
-            any(k in (e.department.name if e.department else "").lower() for k in ("office", "admin", "non-teach", "nonteach", "store", "support"))
-            or any(k in (e.designation or "").lower() for k in ("principal", "office", "clerk", "account", "store", "peon"))
-        )
-        and "teaching" not in (e.department.name if e.department else "").lower()
-    ]
+    official_emps = [e for e in all_emps if _is_official_employee(e)]
     principal_emp = next((e for e in all_emps if "principal" in (e.designation or "").lower()), official_emps[0] if official_emps else None)
     office_emp = next((e for e in official_emps if "principal" not in (e.designation or "").lower()), principal_emp)
 
@@ -333,15 +335,7 @@ def build_live_campus_state(
                 busy_map[eff.id] = room.name
 
     # Official / non-teaching staff list for Office / Store / Principal rooms
-    official_staff = []
-    for e in employees:
-        dname = (e.department.name if e.department else "").lower()
-        desig = (e.designation or "").lower()
-        if (
-            any(k in dname for k in ("office", "admin", "non-teach", "nonteach", "store", "support"))
-            or any(k in desig for k in ("principal", "office", "clerk", "account", "store", "peon", "lab"))
-        ) and ("teaching" not in dname or "non" in dname):
-            official_staff.append(_serialize_teacher(e, att_map, leave_map, busy_map))
+    official_staff = [_serialize_teacher(e, att_map, leave_map, busy_map) for e in employees if _is_official_employee(e)]
 
     room_payloads = []
     no_teacher_alerts = []
