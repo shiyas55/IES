@@ -727,13 +727,76 @@ export default function StudentAttendancePage({ userRole }) {
                 ? ` · ${waCheckReport.not_on_whatsapp_count} Not on WhatsApp`
                 : ""})
             </div>
-            <button
-              type="button"
-              onClick={() => setWaCheckReport(null)}
-              className="text-slate-500 hover:text-slate-800 font-semibold"
-            >
-              Close
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {waCheckReport.combined_message && (
+                <button
+                  type="button"
+                  onClick={() => handleCopyConfirmText("WA_ALL", waCheckReport.combined_message)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-semibold"
+                >
+                  <Copy className="w-3 h-3" />
+                  {copiedConfirmKey === "WA_ALL" ? "Copied All!" : "Copy All Classes"}
+                </button>
+              )}
+              {userRole === "ADMIN" && (waCheckReport.class_groups || []).some((g) => g.teacher_phone) && (
+                <button
+                  type="button"
+                  disabled={sendingConfirmKey !== ""}
+                  onClick={async () => {
+                    const targets = (waCheckReport.class_groups || []).filter((g) => g.teacher_phone);
+                    if (
+                      !window.confirm(
+                        `Send each class WhatsApp Number Correction list to its assigned Class Teacher (${targets.length} class(es))?`
+                      )
+                    ) {
+                      return;
+                    }
+                    setSendingConfirmKey("WA_FIX_ALL");
+                    let sent = 0;
+                    let failed = 0;
+                    try {
+                      for (const g of targets) {
+                        try {
+                          await studentsApi.sendTeacherConfirmWhatsApp({
+                            date: activeDate,
+                            phone: g.teacher_phone,
+                            recipient_name: g.teacher_name || g.class_label,
+                            message: g.message,
+                            division_id: g.division_id,
+                            save_teacher_phone: false,
+                          });
+                          sent += 1;
+                        } catch {
+                          failed += 1;
+                        }
+                      }
+                      setMsg(
+                        `Sent WhatsApp correction lists to Class Teachers: ${sent} sent${
+                          failed ? `, ${failed} failed` : ""
+                        }.`
+                      );
+                    } finally {
+                      setSendingConfirmKey("");
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold"
+                >
+                  <Send className="w-3 h-3" />
+                  {sendingConfirmKey === "WA_FIX_ALL"
+                    ? "Sending..."
+                    : `Send Each Class to Teacher (${
+                        (waCheckReport.class_groups || []).filter((g) => g.teacher_phone).length
+                      })`}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setWaCheckReport(null)}
+                className="text-slate-500 hover:text-slate-800 font-semibold"
+              >
+                Close
+              </button>
+            </div>
           </div>
           {waCheckReport.bridge_error && (
             <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-800">
@@ -745,7 +808,60 @@ export default function StudentAttendancePage({ userRole }) {
               All {waCheckReport.total} student WhatsApp numbers look valid!
             </div>
           ) : (
-            <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg max-h-64 overflow-y-auto">
+            <div className="space-y-3">
+              {(waCheckReport.class_groups || []).length > 0 && (
+                <div className="grid gap-2.5 md:grid-cols-2 max-h-96 overflow-y-auto pr-1">
+                  {waCheckReport.class_groups.map((grp) => (
+                    <div key={grp.group_key} className="border border-amber-200 bg-amber-50/40 rounded-lg p-2.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div>
+                          <div className="font-bold text-slate-900">
+                            {grp.class_label} · <span className="text-rose-700">{grp.issues.length} issue(s)</span>
+                          </div>
+                          <div className="text-[11px] text-slate-600">
+                            Class Teacher: {grp.teacher_name || "Unassigned"}{" "}
+                            {grp.teacher_phone ? `(${grp.teacher_phone})` : ""}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleCopyConfirmText(`WA_${grp.group_key}`, grp.message)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white border border-slate-200 hover:bg-slate-50 font-semibold"
+                          >
+                            <Copy className="w-3 h-3" />
+                            {copiedConfirmKey === `WA_${grp.group_key}` ? "Copied!" : "Copy"}
+                          </button>
+                          {userRole === "ADMIN" && (
+                            <button
+                              type="button"
+                              disabled={sendingConfirmKey !== "" || !grp.teacher_phone}
+                              onClick={() =>
+                                handleSendTeacherConfirm({
+                                  key: `WA_${grp.group_key}`,
+                                  phone: grp.teacher_phone,
+                                  recipientName: grp.teacher_name || grp.class_label,
+                                  message: grp.message,
+                                  divisionId: grp.division_id,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-semibold"
+                            >
+                              <Send className="w-3 h-3" />
+                              {sendingConfirmKey === `WA_${grp.group_key}` ? "..." : "Send"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <pre className="text-[11px] bg-white border border-amber-200/80 rounded p-2 whitespace-pre-wrap font-sans text-slate-800 max-h-36 overflow-y-auto">
+                        {grp.message}
+                      </pre>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg max-h-64 overflow-y-auto">
               {waCheckReport.issues.map((iss) => (
                 <div key={`${iss.student_id}_${iss.issue}`} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -772,6 +888,7 @@ export default function StudentAttendancePage({ userRole }) {
                   </div>
                 </div>
               ))}
+              </div>
             </div>
           )}
         </div>

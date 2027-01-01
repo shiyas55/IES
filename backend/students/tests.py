@@ -669,6 +669,8 @@ class GJSchoolStudentSyncTests(TestCase):
         self.assertEqual(chk_data["invalid_count"], 1)
         self.assertEqual(chk_data["missing_count"], 1)
         self.assertEqual(len(chk_data["issues"]), 2)
+        self.assertEqual(len(chk_data["class_groups"]), 1)
+        self.assertIn("Short Phone Student (702)", chk_data["class_groups"][0]["message"])
 
     def test_teacher_confirm_list_and_send_whatsapp(self):
         from django.utils import timezone

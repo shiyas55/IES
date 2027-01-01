@@ -729,9 +729,15 @@ def _try_sync_student_attendance_cloud(days_back: int = 2) -> dict:
 
 def _try_sync_students_cloud() -> dict:
     try:
-        from attendance.services.cloud_sync_service import sync_students_bidirectional
+        from attendance.services.cloud_sync_service import (
+            sync_standalone_student_supabase,
+            sync_students_bidirectional,
+        )
 
-        return sync_students_bidirectional()
+        res = sync_students_bidirectional()
+        standalone = sync_standalone_student_supabase(days_back=7)
+        res["standalone_synced"] = standalone
+        return res
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -1498,7 +1504,7 @@ def check_student_whatsapp_numbers_view(request):
     verify_bridge = str(request.query_params.get("verify_bridge") or "").lower() in {"1", "true", "yes"}
     stus = list(
         Student.objects.filter(status=Student.STATUS_ACTIVE)
-        .select_related("current_class", "division", "guardian")
+        .select_related("current_class", "division", "division__class_teacher", "guardian")
         .order_by("current_class__display_order", "division__name", "full_name")
     )
 
@@ -1577,6 +1583,71 @@ def check_student_whatsapp_numbers_view(request):
         except Exception as exc:
             bridge_error = str(exc)
 
+    stu_by_id = {str(s.id): s for s in stus}
+    grouped_map: dict[str, dict] = {}
+    issue_short = {
+        "MISSING": "No Number",
+        "INVALID_FORMAT": "Invalid Number",
+        "NOT_ON_WHATSAPP": "Not on WhatsApp",
+    }
+    for iss in issues:
+        stu = stu_by_id.get(iss["student_id"])
+        div_obj = stu.division if stu else None
+        cls_obj = stu.current_class if stu else None
+        gkey = str(div_obj.id) if div_obj else (iss["class_label"] or "Unassigned")
+        if gkey not in grouped_map:
+            tr_user = div_obj.class_teacher if div_obj else None
+            tr_name = ""
+            if tr_user:
+                tr_name = f"{tr_user.first_name} {tr_user.last_name}".strip() or tr_user.username
+            tr_phone = _safe_user_phone(tr_user)
+            grouped_map[gkey] = {
+                "group_key": gkey,
+                "division_id": str(div_obj.id) if div_obj else "",
+                "class_label": iss["class_label"] or "Unassigned",
+                "order": (cls_obj.display_order if cls_obj else 999, div_obj.name if div_obj else ""),
+                "teacher_name": tr_name,
+                "teacher_phone": tr_phone,
+                "issues": [],
+            }
+        grouped_map[gkey]["issues"].append(iss)
+
+    class_groups = []
+    combined_sections = []
+    for grp in sorted(grouped_map.values(), key=lambda x: x["order"]):
+        grp.pop("order", None)
+        greeting = f"Dear {grp['teacher_name']}," if grp["teacher_name"] else "Dear Class Teacher,"
+        lines = [
+            f"*Student WhatsApp Number Correction - {grp['class_label']}*",
+            greeting,
+            f"Please check and reply with corrected parent WhatsApp numbers for {len(grp['issues'])} student(s):",
+            "",
+        ]
+        sec = [f"*{grp['class_label']} ({grp['teacher_name'] or 'Class Teacher'})*"]
+        for i, item in enumerate(grp["issues"], start=1):
+            reason = issue_short.get(item["issue"], item["issue"])
+            num_txt = item["raw_phone"] or "None"
+            row_line = f"{i}. {item['full_name']} ({item['admission_number']}) - {num_txt} ({reason})"
+            lines.append(row_line)
+            sec.append(row_line)
+        lines.extend([
+            "",
+            "Please reply with the correct 10-digit WhatsApp number for each student.",
+            "- Irshad English School, Melattur",
+        ])
+        grp["message"] = "\n".join(lines)
+        combined_sections.append("\n".join(sec))
+        class_groups.append(grp)
+
+    combined_message = (
+        "*IES Student WhatsApp Number Correction List*\n\n"
+        + "\n\n".join(combined_sections)
+        + "\n\nClass Teachers: please reply with the corrected 10-digit parent WhatsApp numbers.\n"
+        "- Irshad English School, Melattur"
+        if class_groups
+        else ""
+    )
+
     return Response({
         "total": len(stus),
         "valid_format_count": valid_indian + international_count,
@@ -1588,6 +1659,8 @@ def check_student_whatsapp_numbers_view(request):
         "bridge_error": bridge_error,
         "not_on_whatsapp_count": not_on_whatsapp_count,
         "issues": issues,
+        "class_groups": class_groups,
+        "combined_message": combined_message,
     })
 
 

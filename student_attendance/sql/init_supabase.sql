@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS public.auth_user (
 CREATE TABLE IF NOT EXISTS public.attendance_userprofile (
     id bigserial PRIMARY KEY,
     user_id integer UNIQUE NOT NULL REFERENCES public.auth_user(id) ON DELETE CASCADE,
-    role varchar(32) NOT NULL DEFAULT 'TEACHER'
+    role varchar(32) NOT NULL DEFAULT 'TEACHER',
+    phone_number varchar(32) NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS public.classes (
@@ -88,3 +89,4 @@ ALTER TABLE public.divisions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.students ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.student_guardians ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.student_attendance ENABLE ROW LEVEL SECURITY;
+

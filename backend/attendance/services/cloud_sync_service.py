@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import socket
 import urllib.request
 from datetime import date, datetime, timedelta
@@ -1092,10 +1093,13 @@ def sync_students_bidirectional(alias: str = "supabase") -> dict:
                     name=rc.name, code=rc.code, display_order=rc.display_order, is_active=rc.is_active
                 )
 
-        local_divs = {(d.school_class.name, d.name): d for d in Division.objects.select_related("school_class").all()}
+        local_divs = {
+            (d.school_class.name, d.name): d
+            for d in Division.objects.select_related("school_class", "class_teacher").all()
+        }
         remote_divs = {
             (d.school_class.name, d.name): d
-            for d in Division.objects.using(alias).select_related("school_class").all()
+            for d in Division.objects.using(alias).select_related("school_class", "class_teacher").all()
         }
         for key, ld in local_divs.items():
             if key not in remote_divs and key[0] in remote_cls:
@@ -1111,6 +1115,77 @@ def sync_students_bidirectional(alias: str = "supabase") -> dict:
                     name=rd.name,
                     is_active=rd.is_active,
                 )
+
+        # Ensure Division.class_teacher & UserProfile.phone_number stay synced two-way
+        from django.contrib.auth import get_user_model
+        from attendance.models import UserProfile
+
+        UserModel = get_user_model()
+        for key, ld in local_divs.items():
+            rd = remote_divs.get(key)
+            if not rd:
+                continue
+            l_tr = ld.class_teacher
+            r_tr = rd.class_teacher
+            if l_tr:
+                l_phone = ""
+                try:
+                    l_phone = (l_tr.profile.phone_number or "").strip()
+                except Exception:
+                    l_phone = ""
+                r_match = UserModel.objects.using(alias).filter(username=l_tr.username).first()
+                if r_match is None:
+                    r_match = UserModel.objects.using(alias).create(
+                        username=l_tr.username,
+                        password=l_tr.password,
+                        first_name=l_tr.first_name or "",
+                        last_name=l_tr.last_name or "",
+                        email=l_tr.email or "",
+                        is_active=l_tr.is_active,
+                        is_staff=l_tr.is_staff,
+                        is_superuser=False,
+                    )
+                else:
+                    if (
+                        r_match.first_name != (l_tr.first_name or "")
+                        or r_match.password != l_tr.password
+                        or r_match.is_active != l_tr.is_active
+                    ):
+                        r_match.first_name = l_tr.first_name or ""
+                        r_match.password = l_tr.password
+                        r_match.is_active = l_tr.is_active
+                        r_match.save(using=alias, update_fields=["first_name", "password", "is_active"])
+                UserProfile.objects.using(alias).update_or_create(
+                    user=r_match,
+                    defaults={"role": UserProfile.ROLE_TEACHER, "phone_number": l_phone},
+                )
+                if rd.class_teacher_id != r_match.pk:
+                    rd.class_teacher = r_match
+                    rd.save(using=alias, update_fields=["class_teacher"])
+            elif r_tr and not l_tr:
+                l_match = UserModel.objects.filter(username=r_tr.username).first()
+                if l_match is None:
+                    l_match = UserModel.objects.create(
+                        username=r_tr.username,
+                        password=r_tr.password,
+                        first_name=r_tr.first_name or "",
+                        last_name=r_tr.last_name or "",
+                        email=r_tr.email or "",
+                        is_active=r_tr.is_active,
+                        is_staff=r_tr.is_staff,
+                        is_superuser=False,
+                    )
+                r_phone = ""
+                try:
+                    r_phone = (r_tr.profile.phone_number or "").strip()
+                except Exception:
+                    r_phone = ""
+                UserProfile.objects.update_or_create(
+                    user=l_match,
+                    defaults={"role": UserProfile.ROLE_TEACHER, "phone_number": r_phone},
+                )
+                ld.class_teacher = l_match
+                ld.save(update_fields=["class_teacher"])
 
         # 2) Sync Student records two-way by admission_number (Last-Writer-Wins by updated_at)
         local_students = {
@@ -1482,16 +1557,306 @@ def sync_student_attendance_bidirectional(days_back: int = 7, alias: str = "supa
                 StudentAttendance.objects.using(alias).filter(pk=rrec.pk).update(updated_at=l_ts)
             pushed += 1
 
+        standalone_sync = sync_standalone_student_supabase(days_back=days_back)
         return {
             "ok": True,
             "pulled": pulled,
             "pushed": pushed,
             "students_pulled": stu_sync.get("pulled", 0),
             "students_pushed": stu_sync.get("pushed", 0),
+            "standalone_synced": standalone_sync,
         }
     except Exception as exc:
         logger.warning("Student attendance cloud sync error: %s", exc)
         return {"ok": False, "pulled": pulled, "pushed": pushed, "error": str(exc)}
+
+
+def sync_standalone_student_supabase(days_back: int = 7) -> dict:
+    """Sync all classes, class-teacher assignments (+ phones), active students & recent attendance
+    into the standalone student_attendance Supabase database (SA_DATABASE_URL) when configured."""
+    import sys
+    import uuid
+    from pathlib import Path
+
+    if os.getenv("VERCEL") or ("test" in sys.argv):
+        return {"ok": True, "skipped": True}
+
+    sa_env_path = Path(settings.BASE_DIR).parent / "student_attendance" / ".env"
+    sa_url = (os.getenv("SA_DATABASE_URL") or "").strip()
+    if not sa_url and sa_env_path.is_file():
+        try:
+            from dotenv import dotenv_values
+
+            sa_url = (dotenv_values(sa_env_path).get("SA_DATABASE_URL") or "").strip()
+        except Exception:
+            sa_url = ""
+    if not sa_url or not sa_url.startswith("postgres"):
+        return {"ok": True, "skipped": True}
+
+    try:
+        import psycopg
+    except ImportError:
+        return {"ok": True, "skipped": True}
+
+    from students.models import Division, SchoolClass, Student, StudentAttendance
+
+    cutoff = timezone.localdate() - timedelta(days=max(1, int(days_back or 7)))
+    try:
+        with psycopg.connect(sa_url, connect_timeout=10, prepare_threshold=None) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "ALTER TABLE public.attendance_userprofile ADD COLUMN IF NOT EXISTS phone_number varchar(32) NOT NULL DEFAULT ''"
+                )
+
+                # 1) Classes
+                cur.execute("SELECT id, name FROM public.classes")
+                cls_id_by_name = {row[1]: str(row[0]) for row in cur.fetchall()}
+                for sc in SchoolClass.objects.filter(is_active=True).order_by("display_order", "name"):
+                    if sc.name in cls_id_by_name:
+                        cid = cls_id_by_name[sc.name]
+                        cur.execute(
+                            "UPDATE public.classes SET code=%s, display_order=%s, is_active=%s WHERE id=%s",
+                            (sc.code or "", int(sc.display_order or 0), bool(sc.is_active), cid),
+                        )
+                    else:
+                        cid = str(sc.id)
+                        cur.execute(
+                            """
+                            INSERT INTO public.classes (id, name, code, display_order, is_active)
+                            VALUES (%s, %s, %s, %s, %s)
+                            ON CONFLICT (name) DO UPDATE SET
+                                code=EXCLUDED.code, display_order=EXCLUDED.display_order, is_active=EXCLUDED.is_active
+                            RETURNING id
+                            """,
+                            (cid, sc.name, sc.code or "", int(sc.display_order or 0), bool(sc.is_active)),
+                        )
+                        cid = str(cur.fetchone()[0])
+                        cls_id_by_name[sc.name] = cid
+
+                # 2) Class Teachers + Divisions
+                cur.execute("SELECT id, username FROM public.auth_user")
+                uid_by_lower = {str(r[1]).lower(): int(r[0]) for r in cur.fetchall()}
+                cur.execute("SELECT COALESCE(MAX(id), 0) FROM public.auth_user")
+                next_uid = int(cur.fetchone()[0] or 0) + 1
+
+                cur.execute(
+                    "SELECT d.id, c.name, d.name FROM public.divisions d JOIN public.classes c ON c.id = d.school_class_id"
+                )
+                div_id_by_key = {(r[1], r[2]): str(r[0]) for r in cur.fetchall()}
+
+                for div in Division.objects.filter(is_active=True).select_related("school_class", "class_teacher"):
+                    cls_name = div.school_class.name if div.school_class else ""
+                    cid = cls_id_by_name.get(cls_name)
+                    if not cid:
+                        continue
+                    tr_uid = None
+                    tr = div.class_teacher
+                    if tr:
+                        t_phone = ""
+                        try:
+                            t_phone = (tr.profile.phone_number or "").strip()
+                        except Exception:
+                            t_phone = ""
+                        uname = tr.username
+                        existing_uid = uid_by_lower.get(uname.lower())
+                        if existing_uid is not None:
+                            tr_uid = existing_uid
+                            cur.execute(
+                                """
+                                UPDATE public.auth_user
+                                SET username=%s, password=%s, first_name=%s, is_active=%s
+                                WHERE id=%s
+                                """,
+                                (uname, tr.password, tr.first_name or "", bool(tr.is_active), tr_uid),
+                            )
+                        else:
+                            tr_uid = next_uid
+                            next_uid += 1
+                            cur.execute(
+                                """
+                                INSERT INTO public.auth_user (id, username, password, first_name, last_name, email, is_superuser, is_active)
+                                VALUES (%s, %s, %s, %s, '', '', FALSE, %s)
+                                """,
+                                (tr_uid, uname, tr.password, tr.first_name or "", bool(tr.is_active)),
+                            )
+                            uid_by_lower[uname.lower()] = tr_uid
+                        cur.execute(
+                            """
+                            INSERT INTO public.attendance_userprofile (user_id, role, phone_number)
+                            VALUES (%s, 'TEACHER', %s)
+                            ON CONFLICT (user_id) DO UPDATE SET role='TEACHER', phone_number=EXCLUDED.phone_number
+                            """,
+                            (tr_uid, t_phone),
+                        )
+
+                    d_key = (cls_name, div.name)
+                    if d_key in div_id_by_key:
+                        did = div_id_by_key[d_key]
+                        cur.execute(
+                            "UPDATE public.divisions SET class_teacher_id=%s, is_active=%s WHERE id=%s",
+                            (tr_uid, bool(div.is_active), did),
+                        )
+                    else:
+                        did = str(div.id)
+                        cur.execute(
+                            """
+                            INSERT INTO public.divisions (id, school_class_id, name, class_teacher_id, is_active)
+                            VALUES (%s, %s, %s, %s, %s)
+                            ON CONFLICT (school_class_id, name) DO UPDATE SET
+                                class_teacher_id=EXCLUDED.class_teacher_id, is_active=EXCLUDED.is_active
+                            RETURNING id
+                            """,
+                            (did, cid, div.name, tr_uid, bool(div.is_active)),
+                        )
+                        div_id_by_key[d_key] = str(cur.fetchone()[0])
+
+                # 3) Students & Guardians (diff in Python and batch SQL)
+                cur.execute(
+                    "SELECT id, admission_number, full_name, roll_number, current_class_id, division_id, whatsapp_number, status FROM public.students"
+                )
+                rem_stu_by_adm = {
+                    str(r[1]): {
+                        "id": str(r[0]),
+                        "full_name": r[2] or "",
+                        "roll_number": r[3] or "",
+                        "cid": str(r[4]) if r[4] else None,
+                        "did": str(r[5]) if r[5] else None,
+                        "wa": r[6] or "",
+                        "status": r[7] or "",
+                    }
+                    for r in cur.fetchall()
+                }
+                stu_id_by_adm = {adm: info["id"] for adm, info in rem_stu_by_adm.items()}
+
+                cur.execute("SELECT student_id, fathers_name, guardian_mobile_no FROM public.student_guardians")
+                rem_grd_by_sid = {str(r[0]): (r[1] or "", r[2] or "") for r in cur.fetchall()}
+
+                stu_updates = []
+                stu_inserts = []
+                grd_upserts = []
+                for stu in Student.objects.select_related("current_class", "division", "guardian").all():
+                    cls_name = stu.current_class.name if stu.current_class else ""
+                    div_name = stu.division.name if stu.division else ""
+                    cid = cls_id_by_name.get(cls_name)
+                    did = div_id_by_key.get((cls_name, div_name))
+                    wa = stu.whatsapp_number or ""
+                    roll = stu.roll_number or ""
+                    existing = rem_stu_by_adm.get(stu.admission_number)
+                    if existing:
+                        sid = existing["id"]
+                        if (
+                            existing["full_name"] != stu.full_name
+                            or existing["roll_number"] != roll
+                            or existing["cid"] != cid
+                            or existing["did"] != did
+                            or existing["wa"] != wa
+                            or existing["status"] != stu.status
+                        ):
+                            stu_updates.append((stu.full_name, roll, cid, did, wa, stu.status, sid))
+                    else:
+                        sid = str(stu.id)
+                        stu_id_by_adm[stu.admission_number] = sid
+                        stu_inserts.append((sid, stu.admission_number, stu.full_name, roll, cid, did, wa, stu.status))
+
+                    g = getattr(stu, "guardian", None)
+                    mob = (g.guardian_mobile_no if g else "") or wa or ""
+                    fname = (g.fathers_name if g else "") or ""
+                    if rem_grd_by_sid.get(sid) != (fname, mob):
+                        grd_upserts.append((str(uuid.uuid4()), sid, fname, mob))
+
+                if stu_inserts:
+                    cur.executemany(
+                        """
+                        INSERT INTO public.students
+                            (id, admission_number, full_name, roll_number, current_class_id, division_id, whatsapp_number, status)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (admission_number) DO UPDATE SET
+                            full_name=EXCLUDED.full_name, roll_number=EXCLUDED.roll_number,
+                            current_class_id=EXCLUDED.current_class_id, division_id=EXCLUDED.division_id,
+                            whatsapp_number=EXCLUDED.whatsapp_number, status=EXCLUDED.status, updated_at=now()
+                        """,
+                        stu_inserts,
+                    )
+                if stu_updates:
+                    cur.executemany(
+                        """
+                        UPDATE public.students
+                        SET full_name=%s, roll_number=%s, current_class_id=%s, division_id=%s,
+                            whatsapp_number=%s, status=%s, updated_at=now()
+                        WHERE id=%s
+                        """,
+                        stu_updates,
+                    )
+                if grd_upserts:
+                    cur.executemany(
+                        """
+                        INSERT INTO public.student_guardians (id, student_id, fathers_name, guardian_mobile_no)
+                        VALUES (%s, %s, %s, %s)
+                        ON CONFLICT (student_id) DO UPDATE SET
+                            fathers_name=EXCLUDED.fathers_name, guardian_mobile_no=EXCLUDED.guardian_mobile_no, updated_at=now()
+                        """,
+                        grd_upserts,
+                    )
+
+                # 4) Recent StudentAttendance (Local -> Standalone Supabase, batched)
+                cur.execute(
+                    "SELECT student_id, attendance_date, status, remarks FROM public.student_attendance WHERE attendance_date >= %s",
+                    (cutoff,),
+                )
+                rem_att = {(str(r[0]), r[1]): (r[2] or "", r[3] or "") for r in cur.fetchall()}
+
+                att_upserts = []
+                for rec in (
+                    StudentAttendance.objects.select_related("student", "school_class", "division")
+                    .filter(attendance_date__gte=cutoff)
+                ):
+                    sid = stu_id_by_adm.get(rec.student.admission_number) if rec.student else None
+                    if not sid:
+                        continue
+                    rem_pair = rem_att.get((sid, rec.attendance_date))
+                    if rem_pair == (rec.status, rec.remarks or ""):
+                        continue
+                    c_name = rec.school_class.name if rec.school_class else ""
+                    d_name = rec.division.name if rec.division else ""
+                    att_upserts.append((
+                        str(rec.id),
+                        sid,
+                        rec.attendance_date,
+                        cls_id_by_name.get(c_name),
+                        div_id_by_key.get((c_name, d_name)),
+                        rec.status,
+                        rec.remarks or "",
+                        rec.marked_by_username or "",
+                        bool(rec.whatsapp_queued),
+                    ))
+                if att_upserts:
+                    cur.executemany(
+                        """
+                        INSERT INTO public.student_attendance
+                            (id, student_id, attendance_date, school_class_id, division_id, status, remarks, marked_by_username, whatsapp_queued)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (student_id, attendance_date) DO UPDATE SET
+                            school_class_id=EXCLUDED.school_class_id,
+                            division_id=EXCLUDED.division_id,
+                            status=EXCLUDED.status,
+                            remarks=EXCLUDED.remarks,
+                            marked_by_username=EXCLUDED.marked_by_username,
+                            updated_at=now()
+                        """,
+                        att_upserts,
+                    )
+            conn.commit()
+        return {
+            "ok": True,
+            "classes": len(cls_id_by_name),
+            "divisions": len(div_id_by_key),
+            "students": len(stu_id_by_adm),
+            "students_synced": len(stu_inserts) + len(stu_updates),
+            "attendance_rows": len(att_upserts),
+        }
+    except Exception as exc:
+        logger.warning("Standalone student Supabase sync error: %s", exc)
+        return {"ok": False, "error": str(exc)}
 
 
 def get_supabase_storage_status() -> dict:
