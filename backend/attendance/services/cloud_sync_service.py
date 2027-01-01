@@ -998,9 +998,14 @@ def sync_user_account_to_supabase(user, role: str) -> dict:
                     using=alias,
                     update_fields=["email", "first_name", "password", "is_active", "is_staff", "is_superuser"],
                 )
+            local_phone = ""
+            try:
+                local_phone = (user.profile.phone_number or "").strip()
+            except Exception:
+                local_phone = ""
             UserProfile.objects.using(alias).update_or_create(
                 user=remote_user,
-                defaults={"role": role},
+                defaults={"role": role, "phone_number": local_phone},
             )
             # Also sync TEACHER class/division assignments cleanly
             from students.models import AcademicYear, Division, SchoolClass

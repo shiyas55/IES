@@ -304,9 +304,15 @@ def login_view(request):
             {"detail": "Username and password are required."},
             status=status.HTTP_400_BAD_REQUEST,
         )
-    matched_user = User.objects.filter(username__iexact=username).first()
-    auth_username = matched_user.username if matched_user else username
-    user = authenticate(request, username=auth_username, password=password)
+    user = authenticate(request, username=username, password=password)
+    if user is None:
+        for matched_user in User.objects.filter(username__iexact=username).order_by("-is_active", "-id"):
+            if matched_user.username == username:
+                continue
+            cand = authenticate(request, username=matched_user.username, password=password)
+            if cand is not None:
+                user = cand
+                break
     if user is None:
         return Response(
             {"detail": "Invalid username or password."},
