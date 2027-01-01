@@ -1,21 +1,26 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bell,
   Building2,
   Calendar,
+  Camera,
   Compass,
+  Download,
   Eye,
   Layers,
+  Map as MapIcon,
   MessageCircle,
   Phone,
   Play,
   Pause,
   RefreshCw,
   ShieldAlert,
+  Square,
   UserCheck,
   UserMinus,
   Users,
+  Video,
 } from "lucide-react";
 import { campusApi } from "../../api/storeClient";
 import School3DCampus from "../../components/School3DCampus";
@@ -48,10 +53,15 @@ export default function School3DPlanPage({ userRole, onOpenTimetable }) {
   const [floorFilter, setFloorFilter] = useState("ALL");
   const [exploded, setExploded] = useState(false);
   const [autoRoam, setAutoRoam] = useState(false);
+  const [droneTour, setDroneTour] = useState(false);
+  const [recordingPct, setRecordingPct] = useState(0);
+  const [isRecording, setIsRecording] = useState(false);
+  const [showPlanGuide, setShowPlanGuide] = useState(false);
   const [showLabels, setShowLabels] = useState(true);
   const [viewMode, setViewMode] = useState("3d"); // 3d | grid
   const [cameraPreset, setCameraPreset] = useState({ type: "ISO", ts: 0 });
   const [countdown, setCountdown] = useState(0);
+  const campusRef = useRef(null);
 
   // Quick room actions state
   const [subTeacherId, setSubTeacherId] = useState("");
@@ -368,7 +378,71 @@ export default function School3DPlanPage({ userRole, onOpenTimetable }) {
             <>
               <button
                 type="button"
-                onClick={() => setAutoRoam((v) => !v)}
+                onClick={() => {
+                  setAutoRoam(false);
+                  setDroneTour((v) => !v);
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold border ${
+                  droneTour
+                    ? "bg-sky-600 text-white border-sky-600"
+                    : "bg-sky-50 text-sky-900 border-sky-200 hover:bg-sky-100"
+                }`}
+              >
+                <Video className="w-3.5 h-3.5" />
+                {droneTour ? "Stop Drone Tour" : "Drone Tour"}
+              </button>
+
+              {!isRecording ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      setAutoRoam(false);
+                      setDroneTour(true);
+                      setIsRecording(true);
+                      setRecordingPct(1);
+                      campusRef.current?.startDroneVideoRecording({ durationSec: 14 });
+                    } catch (err) {
+                      setIsRecording(false);
+                      setRecordingPct(0);
+                      alert(err.message || "Could not start video recording.");
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs"
+                  title="Fly Drone Tour around the entire 3D school and download WebM video"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download Drone Video
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    campusRef.current?.stopDroneVideoRecording();
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold bg-red-600 hover:bg-red-700 text-white animate-pulse"
+                >
+                  <Square className="w-3 h-3" />
+                  Recording {recordingPct}% · Save Now
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => campusRef.current?.downloadSnapshot()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-semibold text-slate-700"
+                title="Save 3D School Plan PNG Image"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                Photo
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDroneTour(false);
+                  setAutoRoam((v) => !v);
+                }}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold border ${
                   autoRoam
                     ? "bg-blue-600 text-white border-blue-600"
@@ -401,6 +475,7 @@ export default function School3DPlanPage({ userRole, onOpenTimetable }) {
                 type="button"
                 onClick={() => {
                   setAutoRoam(false);
+                  setDroneTour(false);
                   setCameraPreset({ type: "ISO", ts: Date.now() });
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-semibold text-slate-700"
@@ -411,6 +486,7 @@ export default function School3DPlanPage({ userRole, onOpenTimetable }) {
                 type="button"
                 onClick={() => {
                   setAutoRoam(false);
+                  setDroneTour(false);
                   setCameraPreset({ type: "TOP", ts: Date.now() });
                 }}
                 className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-semibold text-slate-700"
@@ -421,33 +497,88 @@ export default function School3DPlanPage({ userRole, onOpenTimetable }) {
                 type="button"
                 onClick={() => {
                   setAutoRoam(false);
+                  setDroneTour(false);
                   setCameraPreset({ type: "GATE", ts: Date.now() });
                 }}
                 className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-semibold text-slate-700"
               >
                 Front Gate
               </button>
+              <button
+                type="button"
+                onClick={() => setShowPlanGuide((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold ${
+                  showPlanGuide
+                    ? "bg-amber-50 border-amber-300 text-amber-900"
+                    : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <MapIcon className="w-3.5 h-3.5" /> School Plan Idea
+              </button>
             </>
           )}
         </div>
       </div>
+
+      {showPlanGuide && (
+        <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-3 text-xs text-slate-800 grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+          <div className="bg-white rounded-lg p-2.5 border border-blue-100">
+            <div className="font-bold text-blue-900">1. Admin &amp; Lab Wing (West)</div>
+            <div className="text-[11px] text-slate-600 mt-0.5">
+              Ground: Principal Room, Official Staff Office, School Store, Teachers Staff Room · 1st: Computer Lab &amp; Library · 2nd: Science Lab.
+            </div>
+          </div>
+          <div className="bg-white rounded-lg p-2.5 border border-blue-100">
+            <div className="font-bold text-blue-900">2. Courtyard &amp; Gate (Center)</div>
+            <div className="text-[11px] text-slate-600 mt-0.5">
+              Main Irshad English School Archway, Assembly Stage &amp; Flagpole, Yellow School Bus bay, and 3-Floor Staircase Tower.
+            </div>
+          </div>
+          <div className="bg-white rounded-lg p-2.5 border border-blue-100">
+            <div className="font-bold text-blue-900">3. Academic Block (Center-East)</div>
+            <div className="text-[11px] text-slate-600 mt-0.5">
+              Ground: LKG &amp; UKG · 1st Floor: Primary (Classes 1–4) · 2nd Floor: Upper Primary &amp; High School (Classes 5–10) + Live Teacher Status.
+            </div>
+          </div>
+          <div className="bg-white rounded-lg p-2.5 border border-blue-100">
+            <div className="font-bold text-blue-900">4. Sports Turf &amp; Drone Video</div>
+            <div className="text-[11px] text-slate-600 mt-0.5">
+              East Playground Turf. Click <strong>Download Drone Video</strong> to record a 14-sec 3D flyover (.webm) with live bell &amp; room counts!
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Main 3D / Grid + Inspector Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         <div className="lg:col-span-8">
           {viewMode === "3d" ? (
             <School3DCampus
+              ref={campusRef}
               rooms={rooms}
               selectedRoomId={selectedRoom?.id || ""}
               onSelectRoom={(id) => {
+                setDroneTour(false);
                 const found = rooms.find((r) => r.id === id);
                 focusRoom(found);
               }}
               floorFilter={floorFilter}
               exploded={exploded}
               autoRoam={autoRoam}
+              droneTour={droneTour}
               cameraPreset={cameraPreset}
               showLabels={showLabels}
+              hudMeta={{
+                date,
+                bellLabel: data?.bell_status_label || "",
+                counts,
+              }}
+              onRecordingProgress={(pct) => setRecordingPct(pct)}
+              onRecordingComplete={() => {
+                setIsRecording(false);
+                setDroneTour(false);
+                setMsg("Drone 3D School Tour video downloaded (.webm)!");
+              }}
             />
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
