@@ -74,6 +74,18 @@ export const studentsApi = {
       body: JSON.stringify(data),
       timeoutMs: 60000,
     }),
+  teacherConfirmList: (params = {}) => {
+    const qs = new URLSearchParams(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== "")
+    ).toString();
+    return apiRequest(`/students/attendance/teacher-confirm-list/${qs ? `?${qs}` : ""}`);
+  },
+  sendTeacherConfirmWhatsApp: (data) =>
+    apiRequest("/students/attendance/send-teacher-confirm-whatsapp/", {
+      method: "POST",
+      body: JSON.stringify(data),
+      timeoutMs: 60000,
+    }),
   checkWhatsAppNumbers: (verifyBridge = false) =>
     apiRequest(`/students/check-whatsapp-numbers/${verifyBridge ? "?verify_bridge=1" : ""}`, {
       timeoutMs: 60000,

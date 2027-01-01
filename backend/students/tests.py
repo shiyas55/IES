@@ -670,5 +670,88 @@ class GJSchoolStudentSyncTests(TestCase):
         self.assertEqual(chk_data["missing_count"], 1)
         self.assertEqual(len(chk_data["issues"]), 2)
 
+    def test_teacher_confirm_list_and_send_whatsapp(self):
+        from django.utils import timezone
+        from attendance.models import Department, Employee
+
+        dept = Department.objects.create(name="Teaching")
+        Employee.objects.create(
+            employee_code="EMP01",
+            full_name="Test Class Teacher",
+            department=dept,
+            phone_number="9496000011",
+            is_active=True,
+        )
+        t_user = User.objects.create_user(username="va_tr", password="password", first_name="V-A Teacher")
+        UserProfile.objects.create(user=t_user, role=UserProfile.ROLE_TEACHER)
+        ay = AcademicYear.objects.create(name="2026-27", is_current=True)
+        c5 = SchoolClass.objects.create(name="Class 5", display_order=5)
+        d5a = Division.objects.create(school_class=c5, name="V-A", class_teacher=t_user)
+        s1 = Student.objects.create(
+            admission_number="801",
+            full_name="Absent One",
+            current_class=c5,
+            division=d5a,
+            academic_year=ay,
+            whatsapp_number="9847000001",
+        )
+        s2 = Student.objects.create(
+            admission_number="802",
+            full_name="Present Two",
+            current_class=c5,
+            division=d5a,
+            academic_year=ay,
+            whatsapp_number="9847000002",
+        )
+        today_str = timezone.localdate().isoformat()
+        StudentAttendance.objects.create(
+            student=s1, attendance_date=timezone.localdate(), school_class=c5, division=d5a, status="ABSENT"
+        )
+        StudentAttendance.objects.create(
+            student=s2, attendance_date=timezone.localdate(), school_class=c5, division=d5a, status="PRESENT"
+        )
+
+        # Teachers cannot access admin confirmation endpoint
+        self.client.force_authenticate(user=t_user)
+        self.assertEqual(self.client.get(f"/api/students/attendance/teacher-confirm-list/?date={today_str}").status_code, 403)
+
+        self.client.force_authenticate(user=self.admin)
+        res = self.client.get(f"/api/students/attendance/teacher-confirm-list/?date={today_str}")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["total_absent"], 1)
+        self.assertEqual(len(data["groups"]), 1)
+        grp = data["groups"][0]
+        self.assertEqual(grp["class_label"], "Class 5 - V-A")
+        self.assertIn("Absent One (801)", grp["message"])
+        self.assertNotIn("Present Two", grp["message"])
+        self.assertEqual(len(data["staff_phones"]), 1)
+
+        with patch("attendance.services.whatsapp_service.get_whatsapp_bridge_status", return_value={"connected": True}):
+            with patch("attendance.services.whatsapp_service._send_via_qr_bridge", return_value=(True, "msg-t1", "")) as m_send:
+                send_res = self.client.post(
+                    "/api/students/attendance/send-teacher-confirm-whatsapp/",
+                    {
+                        "date": today_str,
+                        "phone": "9496000011",
+                        "recipient_name": "Test Class Teacher",
+                        "message": grp["message"],
+                        "division_id": str(d5a.id),
+                        "save_teacher_phone": True,
+                    },
+                    format="json",
+                )
+                self.assertEqual(send_res.status_code, 200)
+                self.assertEqual(send_res.json()["wa_phone"], "919496000011")
+                self.assertEqual(m_send.call_count, 1)
+
+        # Phone was saved to division's class teacher profile for next load
+        t_user.profile.refresh_from_db()
+        self.assertEqual(t_user.profile.phone_number, "9496000011")
+        self.assertEqual(
+            WhatsAppDeliveryLog.objects.filter(message_type="TEACHER_ABSENT_CONFIRM", status="SENT").count(),
+            1,
+        )
+
 
 

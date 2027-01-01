@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   ClockAlert,
+  Copy,
   MessageCircle,
   Pencil,
   RefreshCw,
@@ -50,6 +51,13 @@ export default function StudentAttendancePage({ userRole }) {
   const [waChecking, setWaChecking] = useState(false);
   const [fixPhoneDrafts, setFixPhoneDrafts] = useState({});
   const [savingFixId, setSavingFixId] = useState("");
+  const [confirmData, setConfirmData] = useState(null);
+  const [showConfirmPanel, setShowConfirmPanel] = useState(true);
+  const [teacherPhoneDrafts, setTeacherPhoneDrafts] = useState({});
+  const [teacherNameDrafts, setTeacherNameDrafts] = useState({});
+  const [allConfirmPhone, setAllConfirmPhone] = useState("");
+  const [sendingConfirmKey, setSendingConfirmKey] = useState("");
+  const [copiedConfirmKey, setCopiedConfirmKey] = useState("");
 
   useEffect(() => {
     studentsApi.classes().then((cls) => {
@@ -108,16 +116,71 @@ export default function StudentAttendancePage({ userRole }) {
     if (isTeacher) return;
     setAbsentLoading(true);
     try {
-      const res = await studentsApi.absentees({
-        date: activeDate,
-        class_id: absentClassFilter,
-        sync: syncCloud ? "1" : "",
-      });
+      const [res, confRes] = await Promise.all([
+        studentsApi.absentees({
+          date: activeDate,
+          class_id: absentClassFilter,
+          sync: syncCloud ? "1" : "",
+        }),
+        studentsApi
+          .teacherConfirmList({
+            date: activeDate,
+            class_id: absentClassFilter,
+          })
+          .catch(() => null),
+      ]);
       setAbsentRows(res.rows || []);
+      if (confRes) {
+        setConfirmData(confRes);
+        setTeacherPhoneDrafts((prev) => {
+          const next = { ...prev };
+          for (const g of confRes.groups || []) {
+            if (!next[g.group_key] && g.teacher_phone) {
+              next[g.group_key] = g.teacher_phone;
+            }
+          }
+          return next;
+        });
+      }
     } catch {
       // ignore
     } finally {
       setAbsentLoading(false);
+    }
+  };
+
+  const handleCopyConfirmText = async (key, text) => {
+    try {
+      await navigator.clipboard.writeText(text || "");
+      setCopiedConfirmKey(key);
+      setTimeout(() => setCopiedConfirmKey(""), 2000);
+    } catch {
+      alert("Copy failed. Please select and copy manually.");
+    }
+  };
+
+  const handleSendTeacherConfirm = async ({ key, phone, recipientName, message, divisionId: divId }) => {
+    const cleanPhone = (phone || "").trim();
+    if (!cleanPhone) {
+      alert("Select a teacher or enter a 10-digit WhatsApp number first.");
+      return;
+    }
+    setSendingConfirmKey(key);
+    setMsg("");
+    try {
+      const res = await studentsApi.sendTeacherConfirmWhatsApp({
+        date: activeDate,
+        phone: cleanPhone,
+        recipient_name: recipientName || "Class Teacher",
+        message,
+        division_id: divId || "",
+        save_teacher_phone: true,
+      });
+      setMsg(`Confirmation list sent on WhatsApp to ${res.recipient_name} (${res.wa_phone}).`);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSendingConfirmKey("");
     }
   };
 
@@ -584,6 +647,168 @@ export default function StudentAttendancePage({ userRole }) {
               </tbody>
             </table>
           </div>
+
+          {confirmData && (confirmData.groups?.length || 0) > 0 && (
+            <div className="mt-4 border border-indigo-200 bg-indigo-50/40 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-bold text-indigo-950 flex items-center gap-2">
+                    <MessageCircle className="w-4 h-4 text-indigo-600" />
+                    <span>Class Teacher Absent Confirmation List ({confirmData.date_display})</span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 mt-0.5">
+                    Copy or send each class absent list to its Class Teacher to confirm before sending Parent WhatsApp alerts.
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleCopyConfirmText("ALL", confirmData.combined_message)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-indigo-300 hover:bg-indigo-50 text-indigo-800 text-xs font-semibold"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    {copiedConfirmKey === "ALL" ? "Copied All Classes!" : "Copy All-Classes List"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPanel((v) => !v)}
+                    className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    {showConfirmPanel ? "Hide Per-Class Cards" : `Show ${confirmData.groups.length} Classes`}
+                  </button>
+                </div>
+              </div>
+
+              {userRole === "ADMIN" && (
+                <div className="flex flex-wrap items-center gap-2 bg-white border border-indigo-200/80 rounded-lg p-2.5 text-xs">
+                  <span className="font-semibold text-slate-700">Send Combined All-Class List to Coordinator/Staff:</span>
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      const chosen = (confirmData.staff_phones || []).find((s) => String(s.id) === e.target.value);
+                      if (chosen) setAllConfirmPhone(chosen.phone_number);
+                    }}
+                    className="px-2.5 py-1.5 border border-slate-200 rounded-lg bg-slate-50 text-xs"
+                  >
+                    <option value="">Pick Staff / Teacher...</option>
+                    {(confirmData.staff_phones || []).map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.full_name} ({st.phone_number})
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={allConfirmPhone}
+                    onChange={(e) => setAllConfirmPhone(e.target.value)}
+                    placeholder="WhatsApp number (10 digits)"
+                    className="px-2.5 py-1.5 border border-slate-200 rounded-lg font-mono w-44"
+                  />
+                  <button
+                    type="button"
+                    disabled={sendingConfirmKey !== "" || !allConfirmPhone.trim()}
+                    onClick={() =>
+                      handleSendTeacherConfirm({
+                        key: "ALL",
+                        phone: allConfirmPhone,
+                        recipientName: "Coordinator / Staff",
+                        message: confirmData.combined_message,
+                        divisionId: "",
+                      })
+                    }
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {sendingConfirmKey === "ALL" ? "Sending..." : "Send All-Class List"}
+                  </button>
+                </div>
+              )}
+
+              {showConfirmPanel && (
+                <div className="grid gap-3 md:grid-cols-2">
+                  {confirmData.groups.map((grp) => {
+                    const draftPhone = teacherPhoneDrafts[grp.group_key] ?? grp.teacher_phone ?? "";
+                    const draftName = teacherNameDrafts[grp.group_key] ?? (grp.teacher_name || `${grp.class_label} Teacher`);
+                    return (
+                      <div key={grp.group_key} className="bg-white border border-slate-200 rounded-xl p-3 space-y-2 shadow-2xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-bold text-slate-900">
+                              {grp.class_label} · <span className="text-red-700">{grp.absent_count} Absent</span>
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              Class Teacher: {grp.teacher_name || grp.teacher_username || "—"}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyConfirmText(grp.group_key, grp.message)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-[11px] font-semibold text-slate-700"
+                          >
+                            <Copy className="w-3 h-3" />
+                            {copiedConfirmKey === grp.group_key ? "Copied!" : "Copy"}
+                          </button>
+                        </div>
+
+                        <pre className="text-[11px] leading-relaxed bg-slate-50 border border-slate-200/80 rounded-lg p-2.5 whitespace-pre-wrap font-sans text-slate-800 max-h-40 overflow-y-auto">
+                          {grp.message}
+                        </pre>
+
+                        {userRole === "ADMIN" && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
+                            <select
+                              value=""
+                              onChange={(e) => {
+                                const chosen = (confirmData.staff_phones || []).find((s) => String(s.id) === e.target.value);
+                                if (chosen) {
+                                  setTeacherPhoneDrafts((p) => ({ ...p, [grp.group_key]: chosen.phone_number }));
+                                  setTeacherNameDrafts((p) => ({ ...p, [grp.group_key]: chosen.full_name }));
+                                }
+                              }}
+                              className="px-2 py-1 border border-slate-200 rounded-lg bg-slate-50 text-[11px] max-w-[165px]"
+                            >
+                              <option value="">Select Teacher...</option>
+                              {(confirmData.staff_phones || []).map((st) => (
+                                <option key={st.id} value={st.id}>
+                                  {st.full_name}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              type="text"
+                              value={draftPhone}
+                              onChange={(e) =>
+                                setTeacherPhoneDrafts((p) => ({ ...p, [grp.group_key]: e.target.value }))
+                              }
+                              placeholder="Teacher WA no."
+                              className="px-2 py-1 border border-slate-200 rounded-lg font-mono text-[11px] w-32"
+                            />
+                            <button
+                              type="button"
+                              disabled={sendingConfirmKey !== "" || !draftPhone.trim()}
+                              onClick={() =>
+                                handleSendTeacherConfirm({
+                                  key: grp.group_key,
+                                  phone: draftPhone,
+                                  recipientName: draftName,
+                                  message: grp.message,
+                                  divisionId: grp.division_id,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[11px] font-semibold ml-auto"
+                            >
+                              <Send className="w-3 h-3" />
+                              {sendingConfirmKey === grp.group_key ? "Sending..." : "Send to Teacher"}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         <>

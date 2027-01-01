@@ -23,7 +23,7 @@ from rest_framework.parsers import MultiPartParser
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from attendance.models import AuditLog, UserProfile, WhatsAppDeliveryLog
+from attendance.models import AuditLog, Employee, UserProfile, WhatsAppDeliveryLog
 from attendance.permissions import get_user_role, is_super_admin
 from attendance.services.whatsapp_service import normalize_whatsapp_phone
 from students.models import (
@@ -1068,6 +1068,255 @@ def send_student_absent_whatsapp_view(request):
         "failed_count": failed_count,
         "skipped_count": skipped_count,
         "results": results,
+    })
+
+
+def _safe_user_phone(user) -> str:
+    if not user:
+        return ""
+    try:
+        prof = user.profile
+        return (prof.phone_number or "").strip()
+    except Exception:
+        return ""
+
+
+def _format_class_label(cls_obj, div_obj) -> str:
+    if div_obj and div_obj.name:
+        if cls_obj and cls_obj.name and not div_obj.name.upper().startswith(cls_obj.name.upper()):
+            return f"{cls_obj.name} - {div_obj.name}"
+        return div_obj.name
+    return cls_obj.name if cls_obj else "Unassigned"
+
+
+@api_view(["GET"])
+@permission_classes([CanMarkStudentAttendance])
+def student_teacher_confirm_list_view(request):
+    """Return today's absentees grouped by class/division with ready-to-confirm WhatsApp messages for Class Teachers."""
+    if get_user_role(request.user) == UserProfile.ROLE_TEACHER:
+        return Response({"detail": "Absentee confirmation list is restricted to School Admin / Staff."}, status=403)
+
+    target_date_raw = request.query_params.get("date")
+    try:
+        target_date = datetime.strptime(target_date_raw, "%Y-%m-%d").date() if target_date_raw else timezone.localdate()
+    except ValueError:
+        target_date = timezone.localdate()
+
+    include_leave = str(request.query_params.get("include_leave", "0")).lower() in ("1", "true", "yes")
+    statuses = [StudentAttendance.STATUS_ABSENT]
+    if include_leave:
+        statuses.append(StudentAttendance.STATUS_LEAVE)
+
+    qs = (
+        StudentAttendance.objects.select_related(
+            "student",
+            "school_class",
+            "division",
+            "division__class_teacher",
+            "student__guardian",
+        )
+        .filter(attendance_date=target_date, status__in=statuses, student__status=Student.STATUS_ACTIVE)
+        .order_by("school_class__display_order", "division__name", "student__full_name")
+    )
+    class_id = request.query_params.get("class_id")
+    if class_id and class_id != "ALL":
+        qs = qs.filter(school_class_id=class_id)
+    division_id = request.query_params.get("division_id")
+    if division_id:
+        qs = qs.filter(division_id=division_id)
+
+    date_display = target_date.strftime("%d/%m/%Y")
+    grouped: dict[str, dict] = {}
+    for rec in qs:
+        stu = rec.student
+        cls_obj = rec.school_class or stu.current_class
+        div_obj = rec.division or stu.division
+        key = str(div_obj.id) if div_obj else f"cls:{cls_obj.id if cls_obj else 'none'}"
+        if key not in grouped:
+            teacher_user = div_obj.class_teacher if div_obj else None
+            teacher_name = ""
+            if teacher_user:
+                teacher_name = (f"{teacher_user.first_name} {teacher_user.last_name}".strip() or teacher_user.username)
+            teacher_phone = _safe_user_phone(teacher_user)
+            grouped[key] = {
+                "group_key": key,
+                "class_id": str(cls_obj.id) if cls_obj else "",
+                "division_id": str(div_obj.id) if div_obj else "",
+                "class_label": _format_class_label(cls_obj, div_obj),
+                "teacher_username": teacher_user.username if teacher_user else "",
+                "teacher_name": teacher_name,
+                "teacher_phone": teacher_phone,
+                "teacher_wa_phone": normalize_whatsapp_phone(teacher_phone) if teacher_phone else "",
+                "absent_count": 0,
+                "leave_count": 0,
+                "students": [],
+            }
+        g_entry = grouped[key]
+        raw_phone, wa_phone = _student_wa_phone(stu)
+        if rec.status == StudentAttendance.STATUS_LEAVE:
+            g_entry["leave_count"] += 1
+        else:
+            g_entry["absent_count"] += 1
+        g_entry["students"].append({
+            "student_id": str(stu.id),
+            "admission_number": stu.admission_number,
+            "full_name": stu.full_name,
+            "status": rec.status,
+            "guardian_phone": raw_phone,
+            "whatsapp_phone": wa_phone,
+            "marked_by": rec.marked_by_username or "teacher",
+        })
+
+    groups = []
+    combined_sections = []
+    total_absent = 0
+    total_leave = 0
+    for grp in grouped.values():
+        total_absent += grp["absent_count"]
+        total_leave += grp["leave_count"]
+        lines = [
+            f"*Absent List Confirmation - {grp['class_label']}*",
+            f"Date: {date_display}",
+            f"Total Absent: {grp['absent_count']}" + (f" · Leave: {grp['leave_count']}" if grp["leave_count"] else ""),
+            "",
+        ]
+        sec_lines = [f"*{grp['class_label']} ({len(grp['students'])})*"]
+        for idx, s in enumerate(grp["students"], start=1):
+            st_tag = " [LEAVE]" if s["status"] == StudentAttendance.STATUS_LEAVE else ""
+            ph_txt = s["guardian_phone"] or "No WA"
+            lines.append(f"{idx}. {s['full_name']} ({s['admission_number']}){st_tag} - {ph_txt}")
+            sec_lines.append(f"{idx}. {s['full_name']} ({s['admission_number']}){st_tag} - {ph_txt}")
+        lines.extend([
+            "",
+            "Please confirm if any student is present before Parent WhatsApp alerts are sent.",
+            "- Irshad English School, Melattur",
+        ])
+        grp["message"] = "\n".join(lines)
+        combined_sections.append("\n".join(sec_lines))
+        groups.append(grp)
+
+    if groups:
+        combined_message = (
+            f"*IES Daily Absent Confirmation List*\n"
+            f"Date: {date_display}\n"
+            f"Total Absent: {total_absent}"
+            + (f" · Leave: {total_leave}" if total_leave else "")
+            + "\n\n"
+            + "\n\n".join(combined_sections)
+            + "\n\nClass Teachers: please reply if any student is present before Parent WhatsApp alerts are sent.\n"
+            "- Irshad English School, Melattur"
+        )
+    else:
+        combined_message = f"No absent students recorded for {date_display}."
+
+    staff_phones = []
+    for emp in Employee.objects.filter(is_active=True).exclude(phone_number="").order_by("full_name"):
+        wa_ph = normalize_whatsapp_phone(emp.phone_number)
+        if wa_ph:
+            staff_phones.append({
+                "id": emp.id,
+                "employee_code": emp.employee_code,
+                "full_name": emp.full_name,
+                "designation": emp.designation or "",
+                "phone_number": emp.phone_number,
+                "wa_phone": wa_ph,
+            })
+
+    return Response({
+        "date": target_date.isoformat(),
+        "date_display": date_display,
+        "total_absent": total_absent,
+        "total_leave": total_leave,
+        "class_count": len(groups),
+        "groups": groups,
+        "combined_message": combined_message,
+        "staff_phones": staff_phones,
+    })
+
+
+@api_view(["POST"])
+@permission_classes([IsStudentAdmin])
+def send_teacher_confirm_whatsapp_view(request):
+    """Send class/all-class absent confirmation list via local WhatsApp QR Bridge to a Class Teacher or staff number."""
+    if os.getenv("VERCEL"):
+        return Response(
+            {"detail": "WhatsApp messages can only be sent from the local school PC."},
+            status=400,
+        )
+
+    from attendance.models import WhatsAppConfig
+    from attendance.services.whatsapp_service import _send_via_qr_bridge, get_whatsapp_bridge_status
+
+    target_date_raw = request.data.get("date")
+    try:
+        target_date = datetime.strptime(target_date_raw, "%Y-%m-%d").date() if target_date_raw else timezone.localdate()
+    except ValueError:
+        target_date = timezone.localdate()
+
+    raw_phone = str(request.data.get("phone") or "").strip()
+    wa_phone = normalize_whatsapp_phone(raw_phone)
+    if not wa_phone:
+        return Response({"detail": "Please enter a valid 10-digit teacher WhatsApp number."}, status=400)
+
+    message = str(request.data.get("message") or "").strip()
+    if not message:
+        return Response({"detail": "Confirmation message cannot be empty."}, status=400)
+
+    division_id = str(request.data.get("division_id") or "").strip()
+    recipient_name = str(request.data.get("recipient_name") or "Class Teacher").strip()
+    save_teacher_phone = bool(request.data.get("save_teacher_phone", True))
+
+    if save_teacher_phone and division_id:
+        div = Division.objects.select_related("class_teacher").filter(id=division_id).first()
+        if div and div.class_teacher:
+            prof, _ = UserProfile.objects.get_or_create(
+                user=div.class_teacher,
+                defaults={"role": UserProfile.ROLE_TEACHER},
+            )
+            if prof.phone_number != raw_phone:
+                prof.phone_number = raw_phone
+                prof.save(update_fields=["phone_number"])
+
+    cfg = WhatsAppConfig.get_solo()
+    bridge = get_whatsapp_bridge_status(cfg)
+    if not bridge.get("connected"):
+        return Response(
+            {"detail": "WhatsApp QR Bridge is disconnected. Connect WhatsApp in Automation first."},
+            status=400,
+        )
+
+    ok, msg_id, err = _send_via_qr_bridge(cfg, wa_phone, message)
+    log_status = WhatsAppDeliveryLog.STATUS_SENT if ok else WhatsAppDeliveryLog.STATUS_FAILED
+    idem_key = f"TEACHER_CONFIRM:{target_date.isoformat()}:{division_id or 'ALL'}:{wa_phone}:{int(timezone.now().timestamp())}"
+    WhatsAppDeliveryLog.objects.create(
+        report_date=target_date,
+        recipient_name=recipient_name[:120],
+        recipient_phone=wa_phone,
+        message_type="TEACHER_ABSENT_CONFIRM",
+        source_module="STUDENTS",
+        idempotency_key=idem_key[:160],
+        status=log_status,
+        provider_message_id=msg_id,
+        error_message="" if ok else (err or "")[:400],
+        payload_preview=message[:1000],
+        full_message=message,
+    )
+
+    if not ok:
+        return Response({"ok": False, "detail": err or "WhatsApp send failed.", "error": err}, status=400)
+
+    _audit(
+        request,
+        "SEND_TEACHER_CONFIRM_WHATSAPP",
+        "Division",
+        division_id or "ALL",
+        f"Sent absent confirmation list to {recipient_name} ({wa_phone}) for {target_date.isoformat()}.",
+    )
+    return Response({
+        "ok": True,
+        "recipient_name": recipient_name,
+        "wa_phone": wa_phone,
+        "message_id": msg_id,
     })
 
 
