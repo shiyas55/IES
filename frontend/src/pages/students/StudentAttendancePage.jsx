@@ -64,6 +64,9 @@ export default function StudentAttendancePage({ userRole }) {
   const [teacherConfirmOpen, setTeacherConfirmOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [clearingAtt, setClearingAtt] = useState(false);
+  const [showClassBoard, setShowClassBoard] = useState(true);
+  const [classBoardView, setClassBoardView] = useState("cards"); // cards | table
+  const [classBoardFilter, setClassBoardFilter] = useState("ALL"); // ALL | MARKED | NOT_MARKED
 
   const refreshClasses = () =>
     studentsApi.classes().then((cls) => {
@@ -1553,6 +1556,276 @@ export default function StudentAttendancePage({ userRole }) {
           </>
         )}
       </div>
+      )}
+
+      {/* Admin All-Classes Marked vs Not Marked Board (Cards + Full Table) */}
+      {!isTeacher && confirmData?.all_classes?.length > 0 && (
+        <div className="bg-white border border-slate-200/80 rounded-xl p-3.5 shadow-2xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-bold text-sm text-slate-900">
+                Classes Attendance Status ({confirmData.date_display})
+              </span>
+              <button
+                type="button"
+                onClick={() => setClassBoardFilter("ALL")}
+                className={`px-2.5 py-1 rounded-full font-semibold border ${
+                  classBoardFilter === "ALL"
+                    ? "bg-slate-900 text-white border-slate-900"
+                    : "bg-slate-50 text-slate-700 border-slate-200"
+                }`}
+              >
+                All ({confirmData.all_classes.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setClassBoardFilter("MARKED")}
+                className={`px-2.5 py-1 rounded-full font-semibold border ${
+                  classBoardFilter === "MARKED"
+                    ? "bg-emerald-600 text-white border-emerald-600"
+                    : "bg-emerald-50 text-emerald-800 border-emerald-200"
+                }`}
+              >
+                Marked ({confirmData.all_marked_count || 0})
+              </button>
+              <button
+                type="button"
+                onClick={() => setClassBoardFilter("NOT_MARKED")}
+                className={`px-2.5 py-1 rounded-full font-semibold border ${
+                  classBoardFilter === "NOT_MARKED"
+                    ? "bg-amber-600 text-white border-amber-600"
+                    : "bg-amber-50 text-amber-800 border-amber-200"
+                }`}
+              >
+                Not Marked ({confirmData.all_not_marked_count || 0})
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 text-xs">
+              <div className="inline-flex border border-slate-200 rounded-lg p-0.5 bg-slate-50">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClassBoardView("cards");
+                    setShowClassBoard(true);
+                  }}
+                  className={`px-2.5 py-1 rounded-md font-semibold ${
+                    classBoardView === "cards" && showClassBoard
+                      ? "bg-white text-slate-900 shadow-2xs"
+                      : "text-slate-600"
+                  }`}
+                >
+                  Cards
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClassBoardView("table");
+                    setShowClassBoard(true);
+                  }}
+                  className={`px-2.5 py-1 rounded-md font-semibold ${
+                    classBoardView === "table" && showClassBoard
+                      ? "bg-white text-slate-900 shadow-2xs"
+                      : "text-slate-600"
+                  }`}
+                >
+                  Table
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowClassBoard((v) => !v)}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-semibold text-slate-700"
+              >
+                {showClassBoard ? "Hide" : "Show"}
+              </button>
+            </div>
+          </div>
+
+          {showClassBoard && (() => {
+            const boardItems = (confirmData.all_classes || []).filter((c) => {
+              if (classBoardFilter === "MARKED") return c.marked_count > 0;
+              if (classBoardFilter === "NOT_MARKED") return c.marked_count === 0;
+              return true;
+            });
+            if (boardItems.length === 0) {
+              return (
+                <div className="text-xs text-slate-500 py-4 text-center border border-slate-100 rounded-lg">
+                  No classes match this filter.
+                </div>
+              );
+            }
+            if (classBoardView === "table") {
+              return (
+                <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-96 overflow-y-auto">
+                  <table className="w-full text-xs border-collapse">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
+                      <tr>
+                        <th className="text-left px-3 py-2 font-semibold">Class</th>
+                        <th className="text-left px-3 py-2 font-semibold">Class Teacher</th>
+                        <th className="text-left px-3 py-2 font-semibold">Status</th>
+                        <th className="text-center px-2 py-2 font-semibold">Total</th>
+                        <th className="text-center px-2 py-2 font-semibold">Marked</th>
+                        <th className="text-center px-2 py-2 font-semibold">Present</th>
+                        <th className="text-center px-2 py-2 font-semibold">Absent</th>
+                        <th className="text-center px-2 py-2 font-semibold">Late</th>
+                        <th className="text-center px-2 py-2 font-semibold">Not Marked</th>
+                        <th className="text-left px-3 py-2 font-semibold">By / Time</th>
+                        <th className="text-right px-3 py-2 font-semibold">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {boardItems.map((c) => {
+                        const isNot = c.entry_state === "NOT_MARKED";
+                        const isPart = c.entry_state === "PARTIAL";
+                        return (
+                          <tr key={c.division_id} className="hover:bg-slate-50">
+                            <td className="px-3 py-2 font-bold text-slate-900 whitespace-nowrap">{c.class_label}</td>
+                            <td className="px-3 py-2 text-slate-700">
+                              <div>{c.teacher_name || "Unassigned"}</div>
+                              {c.teacher_phone && <div className="text-[10px] font-mono text-slate-500">{c.teacher_phone}</div>}
+                            </td>
+                            <td className="px-3 py-2">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                  isNot
+                                    ? "bg-amber-50 text-amber-800 border-amber-200"
+                                    : isPart
+                                    ? "bg-blue-50 text-blue-700 border-blue-200"
+                                    : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                }`}
+                              >
+                                {isNot ? "Not Marked" : isPart ? "Partial" : "Marked"}
+                              </span>
+                            </td>
+                            <td className="px-2 py-2 text-center font-bold">{c.total_students}</td>
+                            <td className="px-2 py-2 text-center font-bold text-slate-800">{c.marked_count}</td>
+                            <td className="px-2 py-2 text-center font-semibold text-emerald-700">{c.present_count}</td>
+                            <td className="px-2 py-2 text-center font-semibold text-red-700">{c.absent_count}</td>
+                            <td className="px-2 py-2 text-center font-semibold text-amber-700">{c.late_count}</td>
+                            <td className="px-2 py-2 text-center font-semibold text-slate-600">{c.unmarked_count}</td>
+                            <td className="px-3 py-2 text-[11px] text-slate-500 whitespace-nowrap">
+                              {c.marked_by ? `${c.marked_by}` : "—"}
+                              {c.last_marked_at
+                                ? ` · ${new Date(c.last_marked_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                                : ""}
+                            </td>
+                            <td className="px-3 py-2 text-right whitespace-nowrap space-x-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setClassId(c.class_id);
+                                  setDivisionId(c.division_id);
+                                }}
+                                className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold"
+                              >
+                                Open
+                              </button>
+                              {isNot && userRole === "ADMIN" && c.teacher_phone && (
+                                <button
+                                  type="button"
+                                  disabled={sendingConfirmKey !== ""}
+                                  onClick={() =>
+                                    handleSendTeacherConfirm({
+                                      key: `BRD_${c.division_id}`,
+                                      phone: c.teacher_phone,
+                                      recipientName: c.teacher_name || c.class_label,
+                                      message: c.reminder_message,
+                                      divisionId: c.division_id,
+                                    })
+                                  }
+                                  className="px-2 py-1 rounded bg-amber-600 hover:bg-amber-700 disabled:opacity-40 text-white font-semibold"
+                                >
+                                  {sendingConfirmKey === `BRD_${c.division_id}` ? "..." : "Remind"}
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            }
+            return (
+              <div className="grid gap-2 grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
+                {boardItems.map((c) => {
+                  const isNot = c.entry_state === "NOT_MARKED";
+                  const isPart = c.entry_state === "PARTIAL";
+                  const isSelected = classId === c.class_id && divisionId === c.division_id;
+                  return (
+                    <div
+                      key={c.division_id}
+                      onClick={() => {
+                        setClassId(c.class_id);
+                        setDivisionId(c.division_id);
+                      }}
+                      className={`cursor-pointer rounded-xl border p-2.5 text-xs transition-all space-y-1.5 ${
+                        isSelected
+                          ? "ring-2 ring-blue-500 border-blue-400 bg-blue-50/40"
+                          : isNot
+                          ? "border-amber-200 bg-amber-50/40 hover:bg-amber-50"
+                          : isPart
+                          ? "border-blue-200 bg-blue-50/30 hover:bg-blue-50"
+                          : "border-emerald-200 bg-emerald-50/30 hover:bg-emerald-50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-bold text-slate-900 truncate">{c.class_label}</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold shrink-0 ${
+                            isNot
+                              ? "bg-amber-100 text-amber-800"
+                              : isPart
+                              ? "bg-blue-100 text-blue-800"
+                              : "bg-emerald-100 text-emerald-800"
+                          }`}
+                        >
+                          {isNot ? "Not Marked" : isPart ? "Partial" : "Marked"}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-600 truncate">
+                        {c.teacher_name || "Unassigned"}
+                      </div>
+                      {isNot ? (
+                        <div className="flex items-center justify-between gap-1 text-[11px] text-amber-800 font-semibold">
+                          <span>0 / {c.total_students} marked</span>
+                          {userRole === "ADMIN" && c.teacher_phone && (
+                            <button
+                              type="button"
+                              disabled={sendingConfirmKey !== ""}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSendTeacherConfirm({
+                                  key: `BRD_${c.division_id}`,
+                                  phone: c.teacher_phone,
+                                  recipientName: c.teacher_name || c.class_label,
+                                  message: c.reminder_message,
+                                  divisionId: c.division_id,
+                                });
+                              }}
+                              className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold"
+                            >
+                              {sendingConfirmKey === `BRD_${c.division_id}` ? "..." : "Remind"}
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] font-semibold flex flex-wrap items-center gap-1.5">
+                          <span className="text-emerald-700">P:{c.present_count}</span>
+                          <span className="text-red-700">A:{c.absent_count}</span>
+                          {c.late_count > 0 && <span className="text-amber-700">L:{c.late_count}</span>}
+                          {c.unmarked_count > 0 && <span className="text-slate-500">U:{c.unmarked_count}</span>}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+        </div>
       )}
 
       {/* Minimal Search + Date + Save Bar for Teachers OR Full Toolbar for Admin */}

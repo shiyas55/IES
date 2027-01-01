@@ -814,6 +814,9 @@ class GJSchoolStudentSyncTests(TestCase):
         res2 = self.client.get(f"/api/students/attendance/teacher-confirm-list/?date={today_str}").json()
         self.assertEqual(res2["entered_count"], 1)
         self.assertEqual(res2["not_entered_count"], 1)
+        self.assertEqual(res2["all_marked_count"], 1)
+        self.assertEqual(res2["all_not_marked_count"], 1)
+        self.assertEqual(len(res2["all_classes"]), 2)
         self.assertEqual(res2["not_entered_classes"][0]["division_id"], str(d5b.id))
         self.assertIn("has not been entered yet", res2["not_entered_classes"][0]["reminder_message"])
 
