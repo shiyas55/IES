@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
@@ -126,6 +127,8 @@ def init_sqlite_schema(db_path: Path | None = None) -> Path:
 class StorageAdapter:
     """Backend-agnostic data access layer."""
 
+    _pg_tls = threading.local()
+
     def __init__(self, backend: str | None = None, sqlite_path: Path | None = None):
         self.backend = (backend or get_db_backend()).lower()
         self.sqlite_path = sqlite_path or get_sqlite_path()
@@ -135,13 +138,40 @@ class StorageAdapter:
     # ------------------------------------------------------------------
     # Connection helpers
     # ------------------------------------------------------------------
+    @contextmanager
     def _pg(self):
         import psycopg
 
         dsn = get_postgres_dsn()
         if not dsn:
             raise RuntimeError("PostgreSQL DSN not configured (SA_DATABASE_URL / SUPABASE_DB_URL).")
-        return psycopg.connect(dsn, connect_timeout=10, prepare_threshold=None)
+        conn = getattr(self._pg_tls, "conn", None)
+        cached_dsn = getattr(self._pg_tls, "dsn", "")
+        if conn is not None and (conn.closed or getattr(conn, "broken", False) or cached_dsn != dsn):
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conn = None
+        if conn is None:
+            conn = psycopg.connect(dsn, connect_timeout=10, prepare_threshold=None)
+            self._pg_tls.conn = conn
+            self._pg_tls.dsn = dsn
+        try:
+            yield conn
+            if not conn.closed:
+                conn.commit()
+        except Exception:
+            try:
+                if not conn.closed:
+                    conn.rollback()
+            except Exception:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                self._pg_tls.conn = None
+            raise
 
     @contextmanager
     def _sqlite(self):
