@@ -62,6 +62,8 @@ export default function StudentAttendancePage({ userRole }) {
   const [assignDrafts, setAssignDrafts] = useState({});
   const [savingAssignId, setSavingAssignId] = useState("");
   const [teacherConfirmOpen, setTeacherConfirmOpen] = useState(false);
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [clearingAtt, setClearingAtt] = useState(false);
 
   const refreshClasses = () =>
     studentsApi.classes().then((cls) => {
@@ -106,9 +108,7 @@ export default function StudentAttendancePage({ userRole }) {
             ...r,
             draftStatus:
               r.status === "UNMARKED"
-                ? isTeacher
-                  ? ""
-                  : "PRESENT"
+                ? ""
                 : isTeacher && !["PRESENT", "ABSENT"].includes(r.status)
                 ? ""
                 : r.status,
@@ -241,6 +241,77 @@ export default function StudentAttendancePage({ userRole }) {
       setMsg(`Sent class absent confirmation lists: ${sent} sent${failed ? `, ${failed} failed` : ""}.`);
     } finally {
       setSendingConfirmKey("");
+    }
+  };
+
+  const handleSendAllNotEnteredReminders = async () => {
+    const targets = (confirmData?.not_entered_classes || []).filter((c) => Boolean(c.teacher_phone));
+    if (targets.length === 0) {
+      alert("No assigned teacher WhatsApp numbers found for Not Entered classes.");
+      return;
+    }
+    if (
+      !window.confirm(
+        `Send attendance reminder via WhatsApp to ${targets.length} Not-Entered Class Teacher(s)?`
+      )
+    ) {
+      return;
+    }
+    setSendingConfirmKey("ALL_REMINDERS");
+    setMsg("");
+    let sent = 0;
+    let failed = 0;
+    try {
+      for (const item of targets) {
+        try {
+          await studentsApi.sendTeacherConfirmWhatsApp({
+            date: activeDate,
+            phone: item.teacher_phone,
+            recipient_name: item.teacher_name || `${item.class_label} Teacher`,
+            message: item.reminder_message,
+            division_id: item.division_id,
+            save_teacher_phone: false,
+          });
+          sent += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      setMsg(`Sent attendance reminders: ${sent} sent${failed ? `, ${failed} failed` : ""}.`);
+    } finally {
+      setSendingConfirmKey("");
+    }
+  };
+
+  const handleClearAttendance = async () => {
+    const scopeLabel =
+      classId === "ALL"
+        ? "ALL CLASSES"
+        : formatClassDiv(
+            clsObj?.name,
+            clsObj?.divisions?.find((d) => d.id === divisionId)?.name
+          );
+    if (
+      !window.confirm(
+        `Reset attendance on ${activeDate} for ${scopeLabel} back to "Not Entered" (clears local & Supabase marks so teachers/admin can re-enter)?`
+      )
+    ) {
+      return;
+    }
+    setClearingAtt(true);
+    setMsg("");
+    try {
+      const res = await studentsApi.clearAttendance({
+        date: activeDate,
+        class_id: classId === "ALL" ? "" : classId,
+        division_id: classId === "ALL" ? "" : divisionId,
+      });
+      setMsg(`Reset ${res.cleared_count} mark(s) back to Not Entered for ${scopeLabel}.`);
+      await Promise.all([loadList(), loadAbsentees(false)]);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setClearingAtt(false);
     }
   };
 
@@ -409,18 +480,23 @@ export default function StudentAttendancePage({ userRole }) {
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter(
-      (r) =>
+    return rows.filter((r) => {
+      if (!isTeacher && statusFilter !== "ALL") {
+        if (statusFilter === "UNMARKED" && r.draftStatus !== "") return false;
+        if (statusFilter !== "UNMARKED" && r.draftStatus !== statusFilter) return false;
+      }
+      if (!q) return true;
+      return (
         (r.full_name || "").toLowerCase().includes(q) ||
         (r.admission_number || "").toLowerCase().includes(q) ||
         (r.roll_number || "").toLowerCase().includes(q)
-    );
-  }, [rows, search]);
+      );
+    });
+  }, [rows, search, statusFilter, isTeacher]);
 
   useEffect(() => {
     setPage(1);
-  }, [search, pageSize]);
+  }, [search, statusFilter, pageSize]);
 
   const totalPages = useMemo(() => {
     if (pageSize <= 0 || filteredRows.length === 0) return 1;
@@ -888,19 +964,103 @@ export default function StudentAttendancePage({ userRole }) {
             </div>
 
             {userRole === "ADMIN" && (
-              <button
-                type="button"
-                disabled={sendingWaId !== "" || absentRows.filter((r) => r.wa_status !== "SENT").length === 0}
-                onClick={() => handleSendAbsentWhatsApp(null)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs"
-              >
-                <Send className="w-3.5 h-3.5" />
-                {sendingWaId === "ALL"
-                  ? "Sending..."
-                  : `Send All Pending (${absentRows.filter((r) => r.wa_status !== "SENT").length})`}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={cloudSyncing}
+                  onClick={handleManualSyncNow}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? "animate-spin" : ""}`} />
+                  Update List
+                </button>
+                <button
+                  type="button"
+                  disabled={sendingWaId !== "" || absentRows.filter((r) => r.wa_status !== "SENT").length === 0}
+                  onClick={() => handleSendAbsentWhatsApp(null)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {sendingWaId === "ALL"
+                    ? "Sending..."
+                    : `Send Parents WA (${absentRows.filter((r) => r.wa_status !== "SENT").length})`}
+                </button>
+              </div>
             )}
           </div>
+
+          {confirmData && (
+            <div
+              className={`border rounded-xl p-3 space-y-2 text-xs ${
+                (confirmData.not_entered_count || 0) > 0
+                  ? "border-amber-200 bg-amber-50/60"
+                  : "border-emerald-200 bg-emerald-50/60"
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-slate-900">
+                  Class Entry Status ({confirmData.date_display}):{" "}
+                  <span className="text-emerald-700">{confirmData.entered_count || 0} Entered</span> ·{" "}
+                  <span className={(confirmData.not_entered_count || 0) > 0 ? "text-amber-800" : "text-slate-600"}>
+                    {confirmData.not_entered_count || 0} Not Entered Data
+                  </span>
+                </div>
+                {userRole === "ADMIN" && (confirmData.not_entered_count || 0) > 0 && (
+                  <button
+                    type="button"
+                    disabled={sendingConfirmKey !== ""}
+                    onClick={handleSendAllNotEnteredReminders}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-semibold"
+                  >
+                    <Send className="w-3 h-3" />
+                    {sendingConfirmKey === "ALL_REMINDERS"
+                      ? "Sending Reminders..."
+                      : `Send Reminder to All Not-Entered (${
+                          (confirmData.not_entered_classes || []).filter((c) => c.teacher_phone).length
+                        })`}
+                  </button>
+                )}
+              </div>
+
+              {(confirmData.not_entered_classes || []).length > 0 && (
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 pt-1">
+                  {confirmData.not_entered_classes.map((cls) => (
+                    <div
+                      key={cls.division_id}
+                      className="bg-white border border-amber-200 rounded-lg px-3 py-2 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 truncate">
+                          {cls.class_label} <span className="text-[10px] text-slate-500">({cls.total_students})</span>
+                        </div>
+                        <div className="text-[11px] text-slate-600 truncate">
+                          {cls.teacher_name || "Unassigned"} {cls.teacher_phone ? `· ${cls.teacher_phone}` : ""}
+                        </div>
+                      </div>
+                      {userRole === "ADMIN" && (
+                        <button
+                          type="button"
+                          disabled={sendingConfirmKey !== "" || !cls.teacher_phone}
+                          onClick={() =>
+                            handleSendTeacherConfirm({
+                              key: `REM_${cls.division_id}`,
+                              phone: cls.teacher_phone,
+                              recipientName: cls.teacher_name || cls.class_label,
+                              message: cls.reminder_message,
+                              divisionId: cls.division_id,
+                            })
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-40 text-white font-semibold shrink-0"
+                        >
+                          {sendingConfirmKey === `REM_${cls.division_id}` ? "..." : "Remind"}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="overflow-x-auto border border-slate-200 rounded-xl">
             <table className="w-full text-xs border-collapse">
@@ -1343,6 +1503,22 @@ export default function StudentAttendancePage({ userRole }) {
                 className="w-full pl-9 pr-3 py-1.5 border border-slate-200 rounded-lg bg-slate-50/70 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/30"
               />
             </div>
+
+            {!isTeacher && (
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="px-3 py-1.5 border border-slate-200 rounded-lg bg-white text-xs font-semibold text-slate-700"
+                title="Filter by Attendance Entry Status"
+              >
+                <option value="ALL">All Status ({summary.total})</option>
+                <option value="UNMARKED">Not Entered ({summary.unmarked})</option>
+                <option value="PRESENT">Present ({summary.PRESENT})</option>
+                <option value="ABSENT">Absent ({summary.ABSENT})</option>
+                <option value="LEAVE">Leave ({summary.LEAVE})</option>
+                <option value="LATE">Late ({summary.LATE})</option>
+              </select>
+            )}
           </div>
 
           {canMark && !isTeacher && (
@@ -1386,6 +1562,9 @@ export default function StudentAttendancePage({ userRole }) {
                 <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-semibold border border-indigo-200/80">
                   Late: {summary.LATE}
                 </span>
+                <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 font-semibold border border-slate-200">
+                  Not Entered: {summary.unmarked}
+                </span>
               </>
             )}
           </div>
@@ -1401,6 +1580,16 @@ export default function StudentAttendancePage({ userRole }) {
                 >
                   <CheckCircle2 className="w-3.5 h-3.5 text-blue-600" />
                   Mark All Present
+                </button>
+              )}
+              {userRole === "ADMIN" && !isTeacher && summary.marked > 0 && (
+                <button
+                  type="button"
+                  disabled={clearingAtt || saving}
+                  onClick={handleClearAttendance}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold"
+                >
+                  {clearingAtt ? "Resetting..." : "Reset to Not Entered"}
                 </button>
               )}
               {userRole === "ADMIN" && !isTeacher && (

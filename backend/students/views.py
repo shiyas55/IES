@@ -12,7 +12,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.http import FileResponse, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -1222,6 +1222,82 @@ def student_teacher_confirm_list_view(request):
                 "wa_phone": wa_ph,
             })
 
+    # Per-division submission tracking: Entered vs Not Entered Data
+    div_qs = (
+        Division.objects.filter(is_active=True, school_class__is_active=True)
+        .select_related("school_class", "class_teacher")
+        .order_by("school_class__display_order", "name")
+    )
+    if class_id and class_id != "ALL":
+        div_qs = div_qs.filter(school_class_id=class_id)
+    if division_id:
+        div_qs = div_qs.filter(id=division_id)
+    divisions_list = list(div_qs)
+    div_ids = [d.id for d in divisions_list]
+
+    stu_counts = dict(
+        Student.objects.filter(division_id__in=div_ids, status=Student.STATUS_ACTIVE)
+        .values_list("division_id")
+        .annotate(cnt=Count("id"))
+    )
+    att_stats = {
+        row["division_id"]: row
+        for row in StudentAttendance.objects.filter(
+            division_id__in=div_ids,
+            attendance_date=target_date,
+            student__status=Student.STATUS_ACTIVE,
+        )
+        .values("division_id")
+        .annotate(
+            marked=Count("id"),
+            present=Count("id", filter=Q(status=StudentAttendance.STATUS_PRESENT)),
+            absent=Count("id", filter=Q(status=StudentAttendance.STATUS_ABSENT)),
+            leave=Count("id", filter=Q(status=StudentAttendance.STATUS_LEAVE)),
+            late=Count("id", filter=Q(status=StudentAttendance.STATUS_LATE)),
+        )
+    }
+    entered_classes = []
+    not_entered_classes = []
+    for div_obj in divisions_list:
+        total_stu = int(stu_counts.get(div_obj.id, 0) or 0)
+        if total_stu == 0:
+            continue
+        stat = att_stats.get(div_obj.id) or {}
+        marked_cnt = int(stat.get("marked", 0) or 0)
+        teacher_user = div_obj.class_teacher
+        teacher_name = ""
+        if teacher_user:
+            teacher_name = f"{teacher_user.first_name} {teacher_user.last_name}".strip() or teacher_user.username
+        teacher_phone = _safe_user_phone(teacher_user)
+        teacher_wa = normalize_whatsapp_phone(teacher_phone) if teacher_phone else ""
+        cls_lbl = _format_class_label(div_obj.school_class, div_obj)
+        entry = {
+            "group_key": str(div_obj.id),
+            "division_id": str(div_obj.id),
+            "class_id": str(div_obj.school_class_id),
+            "class_label": cls_lbl,
+            "total_students": total_stu,
+            "marked_count": marked_cnt,
+            "present_count": int(stat.get("present", 0) or 0),
+            "absent_count": int(stat.get("absent", 0) or 0),
+            "leave_count": int(stat.get("leave", 0) or 0),
+            "late_count": int(stat.get("late", 0) or 0),
+            "teacher_name": teacher_name,
+            "teacher_phone": teacher_phone,
+            "teacher_wa_phone": teacher_wa,
+        }
+        if marked_cnt == 0:
+            entry["reminder_message"] = (
+                f"*Student Attendance Reminder - {cls_lbl}*\n"
+                f"Date: {date_display}\n\n"
+                f"Today's attendance has not been entered yet ({total_stu} students).\n"
+                f"Please mark Present/Absent at https://ies-attendance.vercel.app/teacher-login\n\n"
+                f"- Irshad English School, Melattur"
+            )
+            not_entered_classes.append(entry)
+        else:
+            entered_classes.append(entry)
+
     return Response({
         "date": target_date.isoformat(),
         "date_display": date_display,
@@ -1231,6 +1307,10 @@ def student_teacher_confirm_list_view(request):
         "groups": groups,
         "combined_message": combined_message,
         "staff_phones": staff_phones,
+        "entered_classes": entered_classes,
+        "not_entered_classes": not_entered_classes,
+        "entered_count": len(entered_classes),
+        "not_entered_count": len(not_entered_classes),
     })
 
 
@@ -1317,6 +1397,57 @@ def send_teacher_confirm_whatsapp_view(request):
         "recipient_name": recipient_name,
         "wa_phone": wa_phone,
         "message_id": msg_id,
+    })
+
+
+@api_view(["POST"])
+@permission_classes([IsStudentAdmin])
+def clear_student_attendance_view(request):
+    """Reset attendance marks back to UNMARKED (Not Entered) for a date and optional class/division."""
+    target_date_raw = request.data.get("date")
+    try:
+        target_date = datetime.strptime(target_date_raw, "%Y-%m-%d").date() if target_date_raw else timezone.localdate()
+    except ValueError:
+        target_date = timezone.localdate()
+
+    class_id = str(request.data.get("class_id") or "").strip()
+    division_id = str(request.data.get("division_id") or "").strip()
+
+    qs = StudentAttendance.objects.select_related("student").filter(attendance_date=target_date)
+    if division_id:
+        qs = qs.filter(division_id=division_id)
+    elif class_id and class_id != "ALL":
+        qs = qs.filter(school_class_id=class_id)
+
+    adm_nums = list(qs.values_list("student__admission_number", flat=True))
+    deleted_count, _ = qs.delete()
+
+    cloud_deleted = 0
+    if not os.getenv("VERCEL") and adm_nums:
+        try:
+            from attendance.services.cloud_sync_service import is_supabase_target_available
+
+            if is_supabase_target_available():
+                cloud_deleted, _ = (
+                    StudentAttendance.objects.using("supabase")
+                    .filter(attendance_date=target_date, student__admission_number__in=adm_nums)
+                    .delete()
+                )
+        except Exception:
+            pass
+
+    _audit(
+        request,
+        "CLEAR_STUDENT_ATTENDANCE",
+        "StudentAttendance",
+        target_date.isoformat(),
+        f"Reset {deleted_count} attendance mark(s) back to Not Entered (cloud={cloud_deleted}).",
+    )
+    return Response({
+        "ok": True,
+        "date": target_date.isoformat(),
+        "cleared_count": deleted_count,
+        "cloud_cleared_count": cloud_deleted,
     })
 
 

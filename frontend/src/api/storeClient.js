@@ -62,6 +62,12 @@ export const studentsApi = {
       body: JSON.stringify(data),
       timeoutMs: 60000,
     }),
+  clearAttendance: (data) =>
+    apiRequest("/students/attendance/clear/", {
+      method: "POST",
+      body: JSON.stringify(data),
+      timeoutMs: 60000,
+    }),
   absentees: (params = {}) => {
     const qs = new URLSearchParams(
       Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== "")

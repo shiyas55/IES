@@ -18,6 +18,7 @@ urlpatterns = [
     path("export/", views.students_export_csv_view, name="students-export-csv"),
     path("attendance/", views.student_attendance_list_view, name="students-attendance-list"),
     path("attendance/mark/", views.mark_student_attendance_view, name="students-attendance-mark"),
+    path("attendance/clear/", views.clear_student_attendance_view, name="students-attendance-clear"),
     path("attendance/absentees/", views.student_absentees_list_view, name="students-attendance-absentees"),
     path("attendance/send-absent-whatsapp/", views.send_student_absent_whatsapp_view, name="students-attendance-send-absent-wa"),
     path("attendance/teacher-confirm-list/", views.student_teacher_confirm_list_view, name="students-attendance-teacher-confirm-list"),

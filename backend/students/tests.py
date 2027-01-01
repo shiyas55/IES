@@ -774,5 +774,32 @@ class GJSchoolStudentSyncTests(TestCase):
         self.assertEqual(div_b_payload["class_teacher_phone"], "9847123456")
         self.assertEqual(div_b_payload["class_teacher_name"], "Test Class Teacher")
 
+        # Class 5 V-B has an active student but no attendance marks yet -> listed in not_entered_classes
+        Student.objects.create(
+            admission_number="803",
+            full_name="Unmarked Kid",
+            current_class=c5,
+            division=d5b,
+            academic_year=ay,
+            whatsapp_number="9847000003",
+        )
+        res2 = self.client.get(f"/api/students/attendance/teacher-confirm-list/?date={today_str}").json()
+        self.assertEqual(res2["entered_count"], 1)
+        self.assertEqual(res2["not_entered_count"], 1)
+        self.assertEqual(res2["not_entered_classes"][0]["division_id"], str(d5b.id))
+        self.assertIn("has not been entered yet", res2["not_entered_classes"][0]["reminder_message"])
+
+        # Clear/reset attendance returns marks back to Not Entered
+        clr = self.client.post(
+            "/api/students/attendance/clear/",
+            {"date": today_str, "division_id": str(d5a.id)},
+            format="json",
+        )
+        self.assertEqual(clr.status_code, 200)
+        self.assertEqual(clr.json()["cleared_count"], 2)
+        res3 = self.client.get(f"/api/students/attendance/teacher-confirm-list/?date={today_str}").json()
+        self.assertEqual(res3["entered_count"], 0)
+        self.assertEqual(res3["not_entered_count"], 2)
+
 
 
