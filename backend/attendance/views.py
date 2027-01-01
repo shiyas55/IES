@@ -1770,6 +1770,9 @@ def class_teachers_setup_view(request):
     username = (request.data.get("username") or "").strip()
     password = str(request.data.get("password") or "")
     teacher_name = (request.data.get("teacher_name") or request.data.get("first_name") or "").strip()
+    has_phone_field = "phone_number" in request.data
+    phone_number = str(request.data.get("phone_number") or "").strip()
+    allow_default_password = bool(request.data.get("allow_default_password", False))
     if not div_id:
         return Response({"detail": "division_id is required."}, status=400)
     div = Division.objects.select_related("school_class", "class_teacher").filter(pk=div_id).first()
@@ -1787,15 +1790,16 @@ def class_teachers_setup_view(request):
         user = current_user
         user.username = target_uname
     else:
-        if len(password) < 4:
+        effective_pwd = password or ("password" if allow_default_password else "")
+        if len(effective_pwd) < 4:
             return Response({"detail": "Passcode / password (min 4 chars) is required for a new teacher login."}, status=400)
         user = User.objects.create_user(
             username=target_uname,
-            password=password,
+            password=effective_pwd,
             first_name=teacher_name or f"{div.school_class.name} {div.name} Teacher",
             is_staff=False,
         )
-        UserProfile.objects.create(user=user, role=UserProfile.ROLE_TEACHER)
+        UserProfile.objects.create(user=user, role=UserProfile.ROLE_TEACHER, phone_number=phone_number)
 
     if password:
         if len(password) < 4:
@@ -1808,7 +1812,11 @@ def class_teachers_setup_view(request):
     user.save()
     prof, _ = UserProfile.objects.get_or_create(user=user)
     prof.role = UserProfile.ROLE_TEACHER
-    prof.save(update_fields=["role"])
+    update_fields = ["role"]
+    if has_phone_field:
+        prof.phone_number = phone_number
+        update_fields.append("phone_number")
+    prof.save(update_fields=update_fields)
 
     div.class_teacher = user
     div.save(update_fields=["class_teacher"])
@@ -1825,6 +1833,7 @@ def class_teachers_setup_view(request):
         "division_id": str(div.id),
         "username": user.username,
         "teacher_name": user.first_name,
+        "phone_number": prof.phone_number,
     })
 
 

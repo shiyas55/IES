@@ -216,6 +216,7 @@ export default function SettingsPage({ userRole, studentMode = false }) {
   const saveClassTeacherRow = async (cls, div) => {
     const draft = classDrafts[div.id] || {};
     const teacherName = draft.teacher_name !== undefined ? draft.teacher_name : div.class_teacher_name || "";
+    const phoneNumber = draft.phone_number !== undefined ? draft.phone_number : div.class_teacher_phone || "";
     const username =
       draft.username !== undefined
         ? draft.username
@@ -228,6 +229,7 @@ export default function SettingsPage({ userRole, studentMode = false }) {
           action: "upsert_one",
           division_id: div.id,
           teacher_name: teacherName,
+          phone_number: phoneNumber,
           username,
           password,
         }),
@@ -1233,6 +1235,7 @@ export default function SettingsPage({ userRole, studentMode = false }) {
                 <tr>
                   <th className="text-left px-3 py-2 font-semibold">Class &amp; Division</th>
                   <th className="text-left px-2.5 py-2 font-semibold">Who Is Class Teacher</th>
+                  <th className="text-left px-2.5 py-2 font-semibold">WhatsApp Phone</th>
                   <th className="text-left px-2.5 py-2 font-semibold">Login Username</th>
                   <th className="text-left px-2.5 py-2 font-semibold">Passcode / Password</th>
                   <th className="text-right px-3 py-2 font-semibold">Action</th>
@@ -1243,6 +1246,7 @@ export default function SettingsPage({ userRole, studentMode = false }) {
                   (c.divisions || []).map((d) => {
                     const draft = classDrafts[d.id] || {};
                     const tName = draft.teacher_name !== undefined ? draft.teacher_name : d.class_teacher_name || "";
+                    const tPhone = draft.phone_number !== undefined ? draft.phone_number : d.class_teacher_phone || "";
                     const uName =
                       draft.username !== undefined
                         ? draft.username
@@ -1269,9 +1273,14 @@ export default function SettingsPage({ userRole, studentMode = false }) {
                               value={employees.some((e) => e.full_name === tName) ? tName : ""}
                               onChange={(e) => {
                                 const val = e.target.value;
+                                const empObj = employees.find((emp) => emp.full_name === val);
                                 setClassDrafts((prev) => ({
                                   ...prev,
-                                  [d.id]: { ...prev[d.id], teacher_name: val },
+                                  [d.id]: {
+                                    ...prev[d.id],
+                                    teacher_name: val,
+                                    ...(empObj?.phone_number ? { phone_number: empObj.phone_number } : {}),
+                                  },
                                 }));
                               }}
                               className="w-36 px-2 py-1 rounded border border-slate-200 bg-white"
@@ -1298,6 +1307,20 @@ export default function SettingsPage({ userRole, studentMode = false }) {
                               className="flex-1 min-w-[110px] px-2 py-1 rounded border border-slate-200"
                             />
                           </div>
+                        </td>
+                        <td className="px-2.5 py-1.5">
+                          <input
+                            type="text"
+                            value={tPhone}
+                            placeholder="10-digit WA"
+                            onChange={(e) =>
+                              setClassDrafts((prev) => ({
+                                ...prev,
+                                [d.id]: { ...prev[d.id], phone_number: e.target.value },
+                              }))
+                            }
+                            className="w-28 px-2 py-1 rounded border border-slate-200 font-mono"
+                          />
                         </td>
                         <td className="px-2.5 py-1.5">
                           <input

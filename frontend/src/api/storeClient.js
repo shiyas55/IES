@@ -86,6 +86,12 @@ export const studentsApi = {
       body: JSON.stringify(data),
       timeoutMs: 60000,
     }),
+  assignClassTeacher: (data) =>
+    apiRequest("/users/class-teachers/", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  staffList: () => apiRequest("/employees/?page_size=200"),
   checkWhatsAppNumbers: (verifyBridge = false) =>
     apiRequest(`/students/check-whatsapp-numbers/${verifyBridge ? "?verify_bridge=1" : ""}`, {
       timeoutMs: 60000,

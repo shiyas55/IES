@@ -105,7 +105,7 @@ def academic_years_view(request):
 @api_view(["GET"])
 @permission_classes([CanAccessStudentsBilling])
 def classes_and_divisions_view(request):
-    qs = SchoolClass.objects.prefetch_related("divisions").filter(is_active=True)
+    qs = SchoolClass.objects.prefetch_related("divisions__class_teacher__profile").filter(is_active=True)
     if get_user_role(request.user) == UserProfile.ROLE_TEACHER:
         div_ids = _teacher_assigned_division_ids(request.user)
         if not div_ids:

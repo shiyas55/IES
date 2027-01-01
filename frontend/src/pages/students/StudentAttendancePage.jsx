@@ -58,13 +58,21 @@ export default function StudentAttendancePage({ userRole }) {
   const [allConfirmPhone, setAllConfirmPhone] = useState("");
   const [sendingConfirmKey, setSendingConfirmKey] = useState("");
   const [copiedConfirmKey, setCopiedConfirmKey] = useState("");
+  const [staffEmployees, setStaffEmployees] = useState([]);
+  const [assignDrafts, setAssignDrafts] = useState({});
+  const [savingAssignId, setSavingAssignId] = useState("");
 
-  useEffect(() => {
+  const refreshClasses = () =>
     studentsApi.classes().then((cls) => {
       const list = cls || [];
       setClasses(list);
+      return list;
+    });
+
+  useEffect(() => {
+    refreshClasses().then((list) => {
       if (!isTeacher) {
-        setClassId("ALL");
+        setClassId((prev) => prev || "ALL");
       } else if (list.length && !classId) {
         setClassId(list[0].id);
         if (list[0].divisions?.length === 1) {
@@ -72,6 +80,12 @@ export default function StudentAttendancePage({ userRole }) {
         }
       }
     });
+    if (!isTeacher) {
+      studentsApi
+        .staffList()
+        .then((res) => setStaffEmployees((res?.results || res || []).filter((e) => e.is_active !== false)))
+        .catch(() => {});
+    }
   }, []);
 
   const activeDate = isTeacher ? todayIso : date;
@@ -181,6 +195,75 @@ export default function StudentAttendancePage({ userRole }) {
       alert(err.message);
     } finally {
       setSendingConfirmKey("");
+    }
+  };
+
+  const handleSaveClassTeacherAssign = async (cls, div) => {
+    const draft = assignDrafts[div.id] || {};
+    const teacherName = draft.teacher_name !== undefined ? draft.teacher_name : div.class_teacher_name || "";
+    const phoneNumber = draft.phone_number !== undefined ? draft.phone_number : div.class_teacher_phone || "";
+    const username = draft.username !== undefined ? draft.username : div.class_teacher_username || "";
+    const password = draft.password || "";
+    setSavingAssignId(div.id);
+    setMsg("");
+    try {
+      const res = await studentsApi.assignClassTeacher({
+        action: "upsert_one",
+        division_id: div.id,
+        teacher_name: teacherName,
+        phone_number: phoneNumber,
+        username,
+        password,
+        allow_default_password: true,
+      });
+      setAssignDrafts((prev) => {
+        const next = { ...prev };
+        delete next[div.id];
+        return next;
+      });
+      setTeacherPhoneDrafts((prev) => ({ ...prev, [div.id]: res.phone_number || "" }));
+      setTeacherNameDrafts((prev) => ({ ...prev, [div.id]: res.teacher_name || "" }));
+      await Promise.all([refreshClasses(), loadAbsentees(false)]);
+      setMsg(
+        `Assigned ${formatClassDiv(cls.name, div.name)} -> ${res.teacher_name || res.username}${res.phone_number ? ` (${res.phone_number})` : ""}.`
+      );
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSavingAssignId("");
+    }
+  };
+
+  const handleSaveAllChangedTeachers = async () => {
+    const changedIds = Object.keys(assignDrafts);
+    if (changedIds.length === 0) return;
+    setSavingAssignId("ALL");
+    setMsg("");
+    let saved = 0;
+    try {
+      for (const cls of classes) {
+        for (const div of cls.divisions || []) {
+          if (!assignDrafts[div.id]) continue;
+          const draft = assignDrafts[div.id];
+          await studentsApi.assignClassTeacher({
+            action: "upsert_one",
+            division_id: div.id,
+            teacher_name: draft.teacher_name !== undefined ? draft.teacher_name : div.class_teacher_name || "",
+            phone_number: draft.phone_number !== undefined ? draft.phone_number : div.class_teacher_phone || "",
+            username: draft.username !== undefined ? draft.username : div.class_teacher_username || "",
+            password: draft.password || "",
+            allow_default_password: true,
+          });
+          saved += 1;
+        }
+      }
+      setAssignDrafts({});
+      await Promise.all([refreshClasses(), loadAbsentees(false)]);
+      setMsg(`Saved class teacher assignments for ${saved} class(es).`);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSavingAssignId("");
     }
   };
 
@@ -441,6 +524,18 @@ export default function StudentAttendancePage({ userRole }) {
                   {absentRows.length}
                 </span>
               </button>
+              {userRole === "ADMIN" && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("teachers")}
+                  className={`px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-colors ${
+                    activeTab === "teachers" ? "bg-indigo-600 text-white" : "text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Assign Class Teachers</span>
+                </button>
+              )}
             </div>
             <button
               type="button"
@@ -526,7 +621,163 @@ export default function StudentAttendancePage({ userRole }) {
         </div>
       )}
 
-      {!isTeacher && activeTab === "absentees" ? (
+      {!isTeacher && activeTab === "teachers" ? (
+        <div className="bg-white border border-slate-200/80 rounded-xl shadow-2xs p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Assign Class Teacher by Class &amp; Division</h2>
+              <p className="text-xs text-slate-500">
+                Select who teaches each class and their WhatsApp number so Absent Confirmation lists auto-fill cleanly.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={savingAssignId !== "" || Object.keys(assignDrafts).length === 0}
+              onClick={handleSaveAllChangedTeachers}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold shadow-xs"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {savingAssignId === "ALL"
+                ? "Saving All..."
+                : `Save Changed (${Object.keys(assignDrafts).length})`}
+            </button>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-xs border-collapse">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <tr>
+                  <th className="text-left px-3 py-2.5 font-semibold">Class &amp; Division</th>
+                  <th className="text-left px-3 py-2.5 font-semibold">Select Staff Teacher</th>
+                  <th className="text-left px-3 py-2.5 font-semibold">Teacher Name</th>
+                  <th className="text-left px-3 py-2.5 font-semibold">Teacher WhatsApp</th>
+                  <th className="text-left px-3 py-2.5 font-semibold">Login / PIN</th>
+                  <th className="text-right px-3 py-2.5 font-semibold">Save</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {classes.flatMap((cls) =>
+                  (cls.divisions || []).map((div) => {
+                    const draft = assignDrafts[div.id] || {};
+                    const tName = draft.teacher_name !== undefined ? draft.teacher_name : div.class_teacher_name || "";
+                    const tPhone = draft.phone_number !== undefined ? draft.phone_number : div.class_teacher_phone || "";
+                    const uName = draft.username !== undefined ? draft.username : div.class_teacher_username || "";
+                    const pwd = draft.password || "";
+                    const hasDraft = Boolean(assignDrafts[div.id]);
+                    return (
+                      <tr key={div.id} className={hasDraft ? "bg-indigo-50/40" : "hover:bg-slate-50"}>
+                        <td className="px-3 py-2 font-bold text-slate-900 whitespace-nowrap">
+                          {formatClassDiv(cls.name, div.name)}
+                          {div.class_teacher_username ? (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-semibold">
+                              Assigned
+                            </span>
+                          ) : (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 text-[10px] font-semibold">
+                              Unassigned
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2">
+                          <select
+                            value={staffEmployees.some((e) => e.full_name === tName) ? tName : ""}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              const empObj = staffEmployees.find((emp) => emp.full_name === val);
+                              setAssignDrafts((prev) => ({
+                                ...prev,
+                                [div.id]: {
+                                  ...prev[div.id],
+                                  teacher_name: val,
+                                  ...(empObj?.phone_number ? { phone_number: empObj.phone_number } : {}),
+                                },
+                              }));
+                            }}
+                            className="w-44 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs"
+                          >
+                            <option value="">Pick Staff Teacher...</option>
+                            {staffEmployees.map((emp) => (
+                              <option key={emp.id} value={emp.full_name}>
+                                {emp.full_name}{emp.phone_number ? ` (${emp.phone_number})` : ""}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="px-3 py-2">
+                          <input
+                            type="text"
+                            value={tName}
+                            placeholder="Class teacher name"
+                            onChange={(e) =>
+                              setAssignDrafts((prev) => ({
+                                ...prev,
+                                [div.id]: { ...prev[div.id], teacher_name: e.target.value },
+                              }))
+                            }
+                            className="w-40 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs"
+                          />
+                        </td>
+                        <td className="px-3 py-2">
+                          <input
+                            type="text"
+                            value={tPhone}
+                            placeholder="10-digit WhatsApp"
+                            onChange={(e) =>
+                              setAssignDrafts((prev) => ({
+                                ...prev,
+                                [div.id]: { ...prev[div.id], phone_number: e.target.value },
+                              }))
+                            }
+                            className="w-32 px-2.5 py-1.5 rounded-lg border border-slate-200 font-mono text-xs"
+                          />
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="text"
+                              value={uName}
+                              placeholder="Login ID"
+                              onChange={(e) =>
+                                setAssignDrafts((prev) => ({
+                                  ...prev,
+                                  [div.id]: { ...prev[div.id], username: e.target.value },
+                                }))
+                              }
+                              className="w-20 px-2 py-1.5 rounded-lg border border-slate-200 font-mono text-xs"
+                            />
+                            <input
+                              type="text"
+                              value={pwd}
+                              placeholder="PIN (opt)"
+                              onChange={(e) =>
+                                setAssignDrafts((prev) => ({
+                                  ...prev,
+                                  [div.id]: { ...prev[div.id], password: e.target.value },
+                                }))
+                              }
+                              className="w-20 px-2 py-1.5 rounded-lg border border-slate-200 font-mono text-xs"
+                            />
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <button
+                            type="button"
+                            disabled={savingAssignId !== ""}
+                            onClick={() => handleSaveClassTeacherAssign(cls, div)}
+                            className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white font-semibold text-xs"
+                          >
+                            {savingAssignId === div.id ? "Saving..." : "Save"}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : !isTeacher && activeTab === "absentees" ? (
         <div className="bg-white border border-slate-200/80 rounded-xl shadow-2xs p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 text-xs">

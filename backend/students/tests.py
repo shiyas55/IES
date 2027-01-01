@@ -753,5 +753,26 @@ class GJSchoolStudentSyncTests(TestCase):
             1,
         )
 
+        # Admin assigns teacher + phone by class via /api/users/class-teachers/
+        d5b = Division.objects.create(school_class=c5, name="V-B")
+        assign_res = self.client.post(
+            "/api/users/class-teachers/",
+            {
+                "action": "upsert_one",
+                "division_id": str(d5b.id),
+                "teacher_name": "Test Class Teacher",
+                "phone_number": "9847123456",
+                "username": "5b",
+                "allow_default_password": True,
+            },
+            format="json",
+        )
+        self.assertEqual(assign_res.status_code, 200)
+        self.assertEqual(assign_res.json()["phone_number"], "9847123456")
+        classes_res = self.client.get("/api/students/classes/").json()
+        div_b_payload = next(d for c in classes_res for d in c["divisions"] if d["id"] == str(d5b.id))
+        self.assertEqual(div_b_payload["class_teacher_phone"], "9847123456")
+        self.assertEqual(div_b_payload["class_teacher_name"], "Test Class Teacher")
+
 
 
