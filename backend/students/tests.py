@@ -498,7 +498,7 @@ class GJSchoolStudentSyncTests(TestCase):
         )
         self.assertEqual(past_resp.status_code, 403)
 
-        # Today accepts PRESENT/ABSENT only, drops LEAVE/LATE & remarks, ignores other division
+        # Today accepts PRESENT/ABSENT/LATE, drops LEAVE & remarks, ignores other division
         today_resp = self.client.post(
             "/api/students/attendance/mark/",
             {
@@ -515,6 +515,17 @@ class GJSchoolStudentSyncTests(TestCase):
         rec = StudentAttendance.objects.get(student=s1, attendance_date=timezone.localdate())
         self.assertEqual(rec.status, StudentAttendance.STATUS_ABSENT)
         self.assertEqual(rec.remarks, "")
+
+        late_resp = self.client.post(
+            "/api/students/attendance/mark/",
+            {
+                "date": timezone.localdate().isoformat(),
+                "entries": [{"student_id": str(s1.id), "status": "LATE"}],
+            },
+            format="json",
+        )
+        self.assertEqual(late_resp.status_code, 200)
+        self.assertEqual(late_resp.json()["saved_count"], 1)
 
         leave_resp = self.client.post(
             "/api/students/attendance/mark/",

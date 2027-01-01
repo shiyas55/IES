@@ -79,6 +79,9 @@ export default function StudentsDirectoryPage({ userRole, isSuperAdmin = false, 
   const [gjTestRes, setGjTestRes] = useState(null);
   const [gjBusy, setGjBusy] = useState(false);
   const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [loadingStudents, setLoadingStudents] = useState(true);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
   const [banner, setBanner] = useState("");
 
   const loadMeta = async () => {
@@ -87,23 +90,31 @@ export default function StudentsDirectoryPage({ userRole, isSuperAdmin = false, 
     setYears(yrs || []);
   };
 
-  const loadStudents = async () => {
-    const res = await studentsApi.list({
-      q,
-      class_id: classId,
-      division_id: divisionId,
-      status: statusFilter,
-      limit: 1000,
-    });
-    setStudents(res.results || []);
-    setTotal(res.total || 0);
+  const loadStudents = async (targetPage = page, targetSize = pageSize) => {
+    setLoadingStudents(true);
+    try {
+      const res = await studentsApi.list({
+        q,
+        class_id: classId,
+        division_id: divisionId,
+        status: statusFilter,
+        limit: targetSize,
+        offset: Math.max(0, (targetPage - 1) * targetSize),
+      });
+      setStudents(res.results || []);
+      setTotal(res.total || 0);
+    } catch (err) {
+      setBanner(err?.message || "Failed to load students.");
+    } finally {
+      setLoadingStudents(false);
+    }
   };
 
   const handleSyncCloudNow = async () => {
     setCloudSyncing(true);
     try {
       const res = await studentsApi.syncAttendanceCloud();
-      await Promise.all([loadMeta(), loadStudents()]);
+      await Promise.all([loadMeta(), loadStudents(page, pageSize)]);
       if (res?.skipped) {
         setBanner("Refreshed students & classes from database.");
       } else {
@@ -123,9 +134,13 @@ export default function StudentsDirectoryPage({ userRole, isSuperAdmin = false, 
   }, []);
 
   useEffect(() => {
-    const t = setTimeout(loadStudents, 150);
+    setPage(1);
+  }, [q, classId, divisionId, statusFilter, pageSize]);
+
+  useEffect(() => {
+    const t = setTimeout(() => loadStudents(page, pageSize), 120);
     return () => clearTimeout(t);
-  }, [q, classId, divisionId, statusFilter]);
+  }, [q, classId, divisionId, statusFilter, page, pageSize]);
 
   const openProfile = async (id) => {
     setProfileId(id);
@@ -279,7 +294,10 @@ export default function StudentsDirectoryPage({ userRole, isSuperAdmin = false, 
             <option value="INACTIVE">Inactive</option>
             <option value="TRANSFERRED">Transferred</option>
           </select>
-          <span className="text-slate-500">Total: {total}</span>
+          <span className="text-slate-500 inline-flex items-center gap-1.5">
+            {loadingStudents && <RefreshCw className="w-3.5 h-3.5 animate-spin text-blue-600" />}
+            Total: {total}
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -392,7 +410,14 @@ export default function StudentsDirectoryPage({ userRole, isSuperAdmin = false, 
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {students.length === 0 ? (
+            {loadingStudents && students.length === 0 ? (
+              <tr>
+                <td colSpan={isAdmin ? 10 : 9} className="px-3 py-10 text-center text-slate-600 font-medium">
+                  <RefreshCw className="w-5 h-5 animate-spin text-blue-600 inline mr-2" />
+                  Loading students data...
+                </td>
+              </tr>
+            ) : students.length === 0 ? (
               <tr>
                 <td colSpan={isAdmin ? 10 : 9} className="px-3 py-8 text-center text-slate-500">
                   No students found. Import your school student CSV or register a student.
@@ -467,6 +492,49 @@ export default function StudentsDirectoryPage({ userRole, isSuperAdmin = false, 
             )}
           </tbody>
         </table>
+        {total > 0 && (
+          <div className="px-3 py-2 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+            <div className="flex items-center gap-2">
+              {loadingStudents && <RefreshCw className="w-3.5 h-3.5 animate-spin text-blue-600" />}
+              <span>
+                Showing <strong>{Math.min(total, (page - 1) * pageSize + 1)}</strong> –{" "}
+                <strong>{Math.min(total, (page - 1) * pageSize + students.length)}</strong> of{" "}
+                <strong>{total}</strong> students
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value))}
+                className="px-2 py-1 border border-slate-300 rounded-sm bg-white font-medium"
+              >
+                <option value={50}>50 / page (Fast)</option>
+                <option value={100}>100 / page</option>
+                <option value={250}>250 / page</option>
+                <option value={1000}>Show All (1000)</option>
+              </select>
+              <button
+                type="button"
+                disabled={page <= 1 || loadingStudents}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="px-2.5 py-1 border border-slate-300 rounded-sm bg-white hover:bg-slate-100 disabled:opacity-40 font-semibold"
+              >
+                Prev
+              </button>
+              <span className="font-mono font-bold px-1.5">
+                {page} / {Math.max(1, Math.ceil(total / pageSize))}
+              </span>
+              <button
+                type="button"
+                disabled={page >= Math.ceil(total / pageSize) || loadingStudents}
+                onClick={() => setPage((p) => p + 1)}
+                className="px-2.5 py-1 border border-slate-300 rounded-sm bg-white hover:bg-slate-100 disabled:opacity-40 font-semibold"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Student 8-Tab Profile Modal */}

@@ -33,6 +33,8 @@ import {
   Truck,
   BarChart3,
   Download,
+  Share,
+  Smartphone,
 } from "lucide-react";
 
 export const ATTENDANCE_NAV_ITEMS = [
@@ -146,6 +148,22 @@ export default function Layout({
 }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [installPrompt, setInstallPrompt] = useState(null);
+  const [showInstallModal, setShowInstallModal] = useState(false);
+  const [pwaBannerDismissed, setPwaBannerDismissed] = useState(() => {
+    try {
+      return localStorage.getItem("ies_pwa_dismissed_v1") === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  const isStandalone =
+    typeof window !== "undefined" &&
+    (window.matchMedia?.("(display-mode: standalone)")?.matches || window.navigator?.standalone === true);
+  const isIos =
+    typeof navigator !== "undefined" && /iphone|ipad|ipod/i.test(navigator.userAgent || "");
+  const isMobileBrowser =
+    typeof navigator !== "undefined" && /android|iphone|ipad|ipod/i.test(navigator.userAgent || "");
 
   React.useEffect(() => {
     const handler = (e) => {
@@ -156,15 +174,30 @@ export default function Layout({
     return () => window.removeEventListener("beforeinstallprompt", handler);
   }, []);
 
-  const handleInstallPwa = async () => {
-    if (!installPrompt) return;
-    installPrompt.prompt();
+  const dismissPwaBanner = () => {
+    setPwaBannerDismissed(true);
     try {
-      await installPrompt.userChoice;
+      localStorage.setItem("ies_pwa_dismissed_v1", "1");
     } catch {
       // ignore
     }
-    setInstallPrompt(null);
+  };
+
+  const handleInstallPwa = async () => {
+    if (installPrompt) {
+      installPrompt.prompt();
+      try {
+        const res = await installPrompt.userChoice;
+        if (res?.outcome === "accepted") {
+          dismissPwaBanner();
+        }
+      } catch {
+        // ignore
+      }
+      setInstallPrompt(null);
+      return;
+    }
+    setShowInstallModal(true);
   };
 
   const role = user?.role || "VIEWER";
@@ -329,7 +362,7 @@ export default function Layout({
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        <header className="h-14 shrink-0 bg-white/95 backdrop-blur-xs border-b border-slate-200/80 px-3 sm:px-5 flex items-center justify-between gap-2 z-20">
+        <header className="min-h-14 pt-[env(safe-area-inset-top)] shrink-0 bg-white/95 backdrop-blur-xs border-b border-slate-200/80 px-3 sm:px-5 flex items-center justify-between gap-2 z-20">
           <div className="flex items-center gap-2.5 min-w-0">
             {!isSingleView && (
               <button
@@ -390,11 +423,12 @@ export default function Layout({
               </span>
             )}
 
-            {installPrompt && (
+            {!isStandalone && (
               <button
                 type="button"
                 onClick={handleInstallPwa}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-xs"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-xs"
+                title="Add App Shortcut to Home Screen (Android / iPhone)"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Install App</span>
@@ -478,6 +512,110 @@ export default function Layout({
           </nav>
         )}
       </div>
+
+      {/* Auto Mobile PWA Install Shortcut Bar (Android & iPhone) */}
+      {!isStandalone && isMobileBrowser && !pwaBannerDismissed && !showInstallModal && (
+        <div
+          className={`fixed ${
+            isTeacherOnly ? "top-16" : "bottom-16 lg:bottom-4"
+          } inset-x-3 sm:left-auto sm:right-4 sm:max-w-sm z-40 bg-slate-900 text-white rounded-2xl shadow-xl border border-slate-700 p-3 flex items-center justify-between gap-2.5`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img src="/icons/icon-192.png" alt="IES" className="w-9 h-9 rounded-xl bg-white p-0.5 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-xs font-bold truncate">Add IES App Shortcut</div>
+              <div className="text-[10px] text-slate-300 truncate">
+                {isIos ? "iPhone: Tap Install for Add to Home Screen steps" : "Install on Android Home Screen"}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleInstallPwa}
+              className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold"
+            >
+              Install
+            </button>
+            <button
+              type="button"
+              onClick={dismissPwaBanner}
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10"
+              aria-label="Dismiss install prompt"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* PWA Install Shortcut Instructions Popup (Android & iPhone) */}
+      {showInstallModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-4 py-3.5 bg-slate-900 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Smartphone className="w-5 h-5 text-blue-400" />
+                <div>
+                  <div className="text-sm font-bold">Install IES App Shortcut</div>
+                  <div className="text-[11px] text-slate-300">Works on iPhone (iOS) &amp; Android</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInstallModal(false)}
+                className="p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/10"
+                aria-label="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 text-xs text-slate-700">
+              <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 space-y-1.5">
+                <div className="font-bold text-blue-950 flex items-center gap-1.5">
+                  <Share className="w-4 h-4 text-blue-600" />
+                  <span>iPhone / iPad (Safari)</span>
+                </div>
+                <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-700">
+                  <li>Open this page in <strong>Safari</strong>.</li>
+                  <li>Tap the <strong>Share</strong> icon (square with up arrow) at the bottom/top bar.</li>
+                  <li>Scroll down and tap <strong>Add to Home Screen</strong>, then tap <strong>Add</strong>.</li>
+                </ol>
+              </div>
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-1.5">
+                <div className="font-bold text-emerald-950 flex items-center gap-1.5">
+                  <Download className="w-4 h-4 text-emerald-600" />
+                  <span>Android (Chrome / Edge)</span>
+                </div>
+                <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-700">
+                  <li>Tap Chrome menu <strong>⋮</strong> (top right).</li>
+                  <li>Tap <strong>Add to Home screen</strong> or <strong>Install app</strong>.</li>
+                  <li>Tap <strong>Install</strong> to place the IES icon on your phone.</li>
+                </ol>
+              </div>
+            </div>
+            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  dismissPwaBanner();
+                  setShowInstallModal(false);
+                }}
+                className="flex-1 py-2 px-3 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold"
+              >
+                Don&apos;t show popup
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowInstallModal(false)}
+                className="flex-1 py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
+              >
+                Got it
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

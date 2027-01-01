@@ -202,12 +202,21 @@ def students_list_view(request):
     if status_filter:
         qs = qs.filter(status=status_filter.upper())
 
-    limit = min(int(request.query_params.get("limit", 150) or 150), 1000)
+    try:
+        limit = max(1, min(int(request.query_params.get("limit", 150) or 150), 1000))
+    except ValueError:
+        limit = 150
+    try:
+        offset = max(0, int(request.query_params.get("offset", 0) or 0))
+    except ValueError:
+        offset = 0
     total = qs.count()
-    items = qs[:limit]
+    items = qs[offset : offset + limit]
     serializer_cls = StudentMinimalTeacherSerializer if role == UserProfile.ROLE_TEACHER else StudentBillingSerializer
     return Response({
         "total": total,
+        "offset": offset,
+        "limit": limit,
         "results": serializer_cls(items, many=True).data,
     })
 
@@ -775,7 +784,11 @@ def mark_student_attendance_view(request):
         return Response({"detail": "Attendance entries are required."}, status=400)
 
     allowed_statuses = (
-        {StudentAttendance.STATUS_PRESENT, StudentAttendance.STATUS_ABSENT}
+        {
+            StudentAttendance.STATUS_PRESENT,
+            StudentAttendance.STATUS_ABSENT,
+            StudentAttendance.STATUS_LATE,
+        }
         if is_teacher
         else {
             StudentAttendance.STATUS_PRESENT,

@@ -109,7 +109,7 @@ export default function StudentAttendancePage({ userRole }) {
             draftStatus:
               r.status === "UNMARKED"
                 ? ""
-                : isTeacher && !["PRESENT", "ABSENT"].includes(r.status)
+                : isTeacher && !["PRESENT", "ABSENT", "LATE"].includes(r.status)
                 ? ""
                 : r.status,
             draftRemarks: isTeacher ? "" : r.remarks || "",
@@ -545,6 +545,28 @@ export default function StudentAttendancePage({ userRole }) {
     [rows]
   );
 
+  const teacherLateRows = useMemo(
+    () => rows.filter((r) => r.draftStatus === "LATE"),
+    [rows]
+  );
+
+  const teacherPresentCount = Math.max(0, rows.length - teacherAbsentRows.length - teacherLateRows.length);
+
+  const formattedActiveDate = useMemo(() => {
+    try {
+      const dt = new Date(`${activeDate}T00:00:00`);
+      if (Number.isNaN(dt.getTime())) return activeDate;
+      return dt.toLocaleDateString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        weekday: "short",
+      });
+    } catch {
+      return activeDate;
+    }
+  }, [activeDate]);
+
   const handleSave = async () => {
     if (isTeacher) {
       if (rows.length === 0) return;
@@ -586,11 +608,17 @@ export default function StudentAttendancePage({ userRole }) {
     if (rows.length === 0) return;
     const entriesToSave = rows.map((r) => ({
       student_id: r.student_id,
-      status: r.draftStatus === "ABSENT" ? "ABSENT" : "PRESENT",
+      status:
+        r.draftStatus === "ABSENT"
+          ? "ABSENT"
+          : r.draftStatus === "LATE"
+          ? "LATE"
+          : "PRESENT",
       remarks: "",
     }));
     const absentCount = entriesToSave.filter((e) => e.status === "ABSENT").length;
-    const presentCount = entriesToSave.length - absentCount;
+    const lateCount = entriesToSave.filter((e) => e.status === "LATE").length;
+    const presentCount = entriesToSave.length - absentCount - lateCount;
     setSaving(true);
     setMsg("");
     try {
@@ -600,7 +628,11 @@ export default function StudentAttendancePage({ userRole }) {
         entries: entriesToSave,
       });
       setTeacherConfirmOpen(false);
-      setMsg(`Saved live! Present: ${presentCount} · Absent: ${absentCount} (Synced to Cloud & School PC).`);
+      setMsg(
+        `Saved live (${formattedActiveDate})! Present: ${presentCount} · Absent: ${absentCount}${
+          lateCount ? ` · Late: ${lateCount}` : ""
+        }`
+      );
       loadList();
     } catch (err) {
       alert(err.message);
@@ -1507,47 +1539,59 @@ export default function StudentAttendancePage({ userRole }) {
       </div>
       )}
 
-      {/* Minimal Search + Save Bar for Teachers OR Full Toolbar for Admin */}
+      {/* Minimal Search + Date + Save Bar for Teachers OR Full Toolbar for Admin */}
       {isTeacher ? (
-        <div className="bg-white border border-slate-200/80 rounded-xl p-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 flex-1 min-w-[160px]">
-            {!singleAssignedClass && (
-              <select
-                value={divisionId}
-                onChange={(e) => setDivisionId(e.target.value)}
-                className="px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white text-xs font-bold text-slate-800"
-              >
-                {(clsObj?.divisions || []).map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-            )}
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search student name..."
-                className="w-full pl-9 pr-3 py-1.5 border border-slate-200 rounded-lg bg-slate-50/70 focus:bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-              />
+        <div className="bg-white border border-slate-200/80 rounded-xl p-2.5 shadow-2xs space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 font-bold">
+              <CalendarCheck className="w-3.5 h-3.5 text-blue-600" />
+              <span>{formattedActiveDate}</span>
+            </div>
+            <div className="font-bold text-slate-700 px-2 py-1 rounded-lg bg-slate-100">
+              {assignedLabel} · {rows.length} Students
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-bold text-slate-600 px-2 py-1 rounded-lg bg-slate-100">
-              P {rows.length - teacherAbsentRows.length} · A {teacherAbsentRows.length}
-            </span>
-            <button
-              type="button"
-              disabled={saving || rows.length === 0}
-              onClick={handleSave}
-              className="hidden sm:inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold shadow-xs"
-            >
-              <Save className="w-3.5 h-3.5" />
-              {saving ? "Saving..." : `Confirm Absent List (${teacherAbsentRows.length})`}
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-1 min-w-[160px]">
+              {!singleAssignedClass && (
+                <select
+                  value={divisionId}
+                  onChange={(e) => setDivisionId(e.target.value)}
+                  className="px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white text-xs font-bold text-slate-800"
+                >
+                  {(clsObj?.divisions || []).map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search student name..."
+                  className="w-full pl-9 pr-3 py-1.5 border border-slate-200 rounded-lg bg-slate-50/70 focus:bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                />
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold text-slate-600 px-2 py-1 rounded-lg bg-slate-100 whitespace-nowrap">
+                P {teacherPresentCount} · A {teacherAbsentRows.length}
+                {teacherLateRows.length > 0 ? ` · L ${teacherLateRows.length}` : ""}
+              </span>
+              <button
+                type="button"
+                disabled={saving || rows.length === 0}
+                onClick={handleSave}
+                className="hidden sm:inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold shadow-xs"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {saving ? "Saving..." : `Confirm Absent List (${teacherAbsentRows.length})`}
+              </button>
+            </div>
           </div>
         </div>
       ) : (
@@ -1742,8 +1786,9 @@ export default function StudentAttendancePage({ userRole }) {
       {/* Mobile / Tablet PWA Touch Cards */}
       <div className="md:hidden space-y-2.5">
         {loading ? (
-          <div className="bg-white border border-slate-200/80 p-6 text-center text-xs text-slate-500 rounded-xl shadow-2xs">
-            Loading class register...
+          <div className="bg-white border border-slate-200/80 p-8 text-center text-xs font-medium text-slate-600 rounded-xl shadow-2xs">
+            <RefreshCw className="w-5 h-5 animate-spin text-blue-600 inline mr-2" />
+            Loading student data...
           </div>
         ) : filteredRows.length === 0 ? (
           <div className="bg-white border border-slate-200/80 p-6 text-center text-xs text-slate-500 rounded-xl shadow-2xs">
@@ -1758,7 +1803,7 @@ export default function StudentAttendancePage({ userRole }) {
               <div className="text-base font-bold text-slate-900 leading-snug break-words">
                 {idx + 1}. {r.full_name}
               </div>
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-[1fr_1fr_auto] gap-2">
                 <button
                   type="button"
                   onClick={() => setRowStatus(r.student_id, "PRESENT")}
@@ -1781,6 +1826,18 @@ export default function StudentAttendancePage({ userRole }) {
                   }`}
                 >
                   Absent
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRowStatus(r.student_id, "LATE")}
+                  className={`min-h-[46px] py-2.5 px-3 text-xs font-bold border rounded-xl inline-flex items-center justify-center gap-1 transition-colors ${
+                    r.draftStatus === "LATE"
+                      ? "bg-amber-500 text-white border-amber-500 shadow-xs"
+                      : "bg-amber-50/70 text-amber-800 border-amber-200"
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  Late
                 </button>
               </div>
             </div>
@@ -1879,6 +1936,7 @@ export default function StudentAttendancePage({ userRole }) {
                         {[
                           { id: "PRESENT", label: "Present", activeCls: "bg-emerald-600 text-white border-emerald-600 shadow-2xs" },
                           { id: "ABSENT", label: "Absent", activeCls: "bg-red-600 text-white border-red-600 shadow-2xs" },
+                          { id: "LATE", label: "Late", activeCls: "bg-amber-500 text-white border-amber-500 shadow-2xs" },
                         ].map((st) => (
                           <button
                             key={st.id}
@@ -1919,8 +1977,9 @@ export default function StudentAttendancePage({ userRole }) {
                 <tbody className="divide-y divide-slate-100">
                   {loading ? (
                     <tr>
-                      <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
-                        Loading class register...
+                      <td colSpan={7} className="px-4 py-10 text-center text-slate-600 font-medium">
+                        <RefreshCw className="w-5 h-5 animate-spin text-blue-600 inline mr-2" />
+                        Loading student data...
                       </td>
                     </tr>
                   ) : paginatedRows.length === 0 ? (
@@ -2073,12 +2132,17 @@ export default function StudentAttendancePage({ userRole }) {
       {canMark && rows.length > 0 && (
         <div
           className={`sm:hidden fixed ${
-            isTeacher ? "bottom-0" : "bottom-14"
-          } inset-x-0 z-20 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-3 shadow-lg`}
+            isTeacher ? "bottom-0 pb-[calc(0.625rem+env(safe-area-inset-bottom))]" : "bottom-14 pb-2.5"
+          } inset-x-0 z-20 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-3.5 pt-2.5 flex items-center justify-between gap-3 shadow-lg`}
         >
-          <div className="text-sm font-bold text-slate-800">
-            P: <span className="text-emerald-700">{isTeacher ? rows.length - teacherAbsentRows.length : summary.PRESENT}</span> · A:{" "}
+          <div className="text-sm font-bold text-slate-800 whitespace-nowrap">
+            P: <span className="text-emerald-700">{isTeacher ? teacherPresentCount : summary.PRESENT}</span> · A:{" "}
             <span className="text-red-700">{isTeacher ? teacherAbsentRows.length : summary.ABSENT}</span>
+            {isTeacher && teacherLateRows.length > 0 && (
+              <>
+                {" "}· L: <span className="text-amber-600">{teacherLateRows.length}</span>
+              </>
+            )}
           </div>
           <button
             type="button"
@@ -2106,7 +2170,7 @@ export default function StudentAttendancePage({ userRole }) {
                   Confirm Absent List · {assignedLabel}
                 </h3>
                 <p className="text-[11px] text-slate-300">
-                  Date: {activeDate} · Tap Confirm to save live
+                  Date: {formattedActiveDate} · Tap Confirm to save live
                 </p>
               </div>
               <button
@@ -2119,34 +2183,38 @@ export default function StudentAttendancePage({ userRole }) {
               </button>
             </div>
 
-            <div className="p-4 space-y-3">
-              <div className="grid grid-cols-3 gap-2 text-center text-xs">
-                <div className="rounded-xl bg-slate-100 py-2 px-2">
+            <div className="p-4 space-y-3 max-h-[65vh] overflow-y-auto">
+              <div className="grid grid-cols-4 gap-2 text-center text-xs">
+                <div className="rounded-xl bg-slate-100 py-2 px-1">
                   <div className="text-slate-500">Total</div>
                   <div className="text-base font-bold text-slate-900">{rows.length}</div>
                 </div>
-                <div className="rounded-xl bg-emerald-50 border border-emerald-200 py-2 px-2">
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 py-2 px-1">
                   <div className="text-emerald-700">Present</div>
-                  <div className="text-base font-bold text-emerald-800">
-                    {rows.length - teacherAbsentRows.length}
-                  </div>
+                  <div className="text-base font-bold text-emerald-800">{teacherPresentCount}</div>
                 </div>
-                <div className="rounded-xl bg-red-50 border border-red-200 py-2 px-2">
+                <div className="rounded-xl bg-red-50 border border-red-200 py-2 px-1">
                   <div className="text-red-700">Absent</div>
                   <div className="text-base font-bold text-red-800">{teacherAbsentRows.length}</div>
+                </div>
+                <div className="rounded-xl bg-amber-50 border border-amber-200 py-2 px-1">
+                  <div className="text-amber-700">Late</div>
+                  <div className="text-base font-bold text-amber-800">{teacherLateRows.length}</div>
                 </div>
               </div>
 
               <div className="text-[11px] text-slate-600 bg-blue-50 border border-blue-100 rounded-lg px-3 py-2">
-                Other <strong>{rows.length - teacherAbsentRows.length}</strong> unmarked/present students will be saved as{" "}
+                Other <strong>{teacherPresentCount}</strong> student(s) will be saved as{" "}
                 <strong className="text-emerald-700">Present</strong> automatically.
               </div>
 
               {teacherAbsentRows.length === 0 ? (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-5 text-center space-y-1">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-4 text-center space-y-1">
                   <div className="text-sm font-bold text-emerald-800">No Absent Students</div>
                   <div className="text-xs text-emerald-700">
-                    All {rows.length} students in {assignedLabel} will be saved as Present.
+                    {teacherLateRows.length > 0
+                      ? `${teacherPresentCount} Present · ${teacherLateRows.length} Late`
+                      : `All ${rows.length} students in ${assignedLabel} will be saved as Present.`}
                   </div>
                 </div>
               ) : (
@@ -2154,9 +2222,33 @@ export default function StudentAttendancePage({ userRole }) {
                   <div className="px-3 py-2 bg-red-50 border-b border-red-200 text-xs font-bold text-red-900">
                     Absent Students ({teacherAbsentRows.length})
                   </div>
-                  <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
+                  <div className="max-h-52 overflow-y-auto divide-y divide-slate-100">
                     {teacherAbsentRows.map((st, i) => (
-                      <div key={st.student_id} className="px-3 py-2.5 flex items-center justify-between gap-2">
+                      <div key={st.student_id} className="px-3 py-2 flex items-center justify-between gap-2">
+                        <div className="text-xs sm:text-sm font-bold text-slate-900">
+                          {i + 1}. {st.full_name}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setRowStatus(st.student_id, "PRESENT")}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-semibold shrink-0"
+                        >
+                          Make Present
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {teacherLateRows.length > 0 && (
+                <div className="border border-amber-200 rounded-xl overflow-hidden">
+                  <div className="px-3 py-2 bg-amber-50 border-b border-amber-200 text-xs font-bold text-amber-900">
+                    Late Students ({teacherLateRows.length})
+                  </div>
+                  <div className="max-h-40 overflow-y-auto divide-y divide-slate-100">
+                    {teacherLateRows.map((st, i) => (
+                      <div key={st.student_id} className="px-3 py-2 flex items-center justify-between gap-2">
                         <div className="text-xs sm:text-sm font-bold text-slate-900">
                           {i + 1}. {st.full_name}
                         </div>

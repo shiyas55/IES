@@ -44,6 +44,8 @@ export default function StudentAvatar({
     <img
       src={src}
       alt={name}
+      loading="lazy"
+      decoding="async"
       onError={() => setFailed(true)}
       className={`${sizeCls} rounded-sm object-cover shrink-0 border border-slate-300 bg-slate-100`}
     />
