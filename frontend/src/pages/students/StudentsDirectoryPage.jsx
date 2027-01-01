@@ -78,6 +78,7 @@ export default function StudentsDirectoryPage({ userRole, isSuperAdmin = false, 
   });
   const [gjTestRes, setGjTestRes] = useState(null);
   const [gjBusy, setGjBusy] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
   const [banner, setBanner] = useState("");
 
   const loadMeta = async () => {
@@ -92,10 +93,29 @@ export default function StudentsDirectoryPage({ userRole, isSuperAdmin = false, 
       class_id: classId,
       division_id: divisionId,
       status: statusFilter,
-      limit: 200,
+      limit: 1000,
     });
     setStudents(res.results || []);
     setTotal(res.total || 0);
+  };
+
+  const handleSyncCloudNow = async () => {
+    setCloudSyncing(true);
+    try {
+      const res = await studentsApi.syncAttendanceCloud();
+      await Promise.all([loadMeta(), loadStudents()]);
+      if (res?.skipped) {
+        setBanner("Refreshed students & classes from database.");
+      } else {
+        setBanner(
+          `Supabase sync complete: students pulled ${res?.students_pulled || 0}, pushed ${res?.students_pushed || 0}; attendance pulled ${res?.pulled || 0}, pushed ${res?.pushed || 0}.`
+        );
+      }
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setCloudSyncing(false);
+    }
   };
 
   useEffect(() => {
@@ -275,6 +295,15 @@ export default function StudentsDirectoryPage({ userRole, isSuperAdmin = false, 
           )}
           {isAdmin && (
             <>
+              <button
+                type="button"
+                disabled={cloudSyncing}
+                onClick={handleSyncCloudNow}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold rounded-sm"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? "animate-spin" : ""}`} />
+                {cloudSyncing ? "Syncing..." : "Sync Supabase"}
+              </button>
               <button
                 type="button"
                 onClick={() => {

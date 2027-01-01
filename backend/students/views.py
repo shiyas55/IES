@@ -136,6 +136,7 @@ def create_class_or_division_view(request):
             defaults={"code": norm_code or raw_cls, "display_order": order},
         )
         div_obj, _ = Division.objects.get_or_create(school_class=cls_obj, name=div_name.upper())
+        _schedule_students_cloud_sync()
         return Response(
             {
                 "class": SchoolClassSerializer(cls_obj).data,
@@ -147,10 +148,12 @@ def create_class_or_division_view(request):
         ser = DivisionSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         obj = ser.save()
+        _schedule_students_cloud_sync()
         return Response(DivisionSerializer(obj).data, status=201)
     ser = SchoolClassSerializer(data=request.data)
     ser.is_valid(raise_exception=True)
     obj = ser.save()
+    _schedule_students_cloud_sync()
     return Response(SchoolClassSerializer(obj).data, status=201)
 
 
@@ -280,6 +283,7 @@ def quick_register_student_view(request):
             f"Registered student {student.admission_number} - {student.full_name}.",
         )
 
+    _schedule_students_cloud_sync()
     return Response(StudentBillingSerializer(student).data, status=status.HTTP_201_CREATED)
 
 
@@ -471,6 +475,7 @@ def student_detail_view(request, pk):
             str(student.id),
             f"Updated student {student.admission_number} - {student.full_name}.",
         )
+    _schedule_students_cloud_sync()
     return Response(StudentBillingSerializer(student).data)
 
 
@@ -535,6 +540,7 @@ def promote_students_view(request):
             "",
             f"Updated/promoted {updated} students.",
         )
+    _schedule_students_cloud_sync()
     return Response({"updated_count": updated})
 
 
@@ -578,6 +584,7 @@ def students_csv_commit_view(request):
             res["import_log_id"],
             f"Imported CSV '{upload.name}': created={res['created_count']}, updated={res['updated_count']}, errors={res['error_count']}.",
         )
+        _schedule_students_cloud_sync()
         return Response(res)
     except ValueError as exc:
         return Response({"detail": str(exc)}, status=400)
@@ -718,6 +725,27 @@ def _try_sync_student_attendance_cloud(days_back: int = 2) -> dict:
         return sync_student_attendance_bidirectional(days_back=days_back)
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+
+
+def _try_sync_students_cloud() -> dict:
+    try:
+        from attendance.services.cloud_sync_service import sync_students_bidirectional
+
+        return sync_students_bidirectional()
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _schedule_students_cloud_sync() -> None:
+    if os.getenv("VERCEL"):
+        return
+    import sys
+    import threading
+
+    if "test" in sys.argv:
+        _try_sync_students_cloud()
+        return
+    threading.Thread(target=_try_sync_students_cloud, daemon=True).start()
 
 
 @api_view(["POST"])
@@ -1940,6 +1968,7 @@ def gjschool_sync_now_view(request):
             database or "SCHOOL2627",
             f"Synced students from e-School: fetched={res['total_fetched']}, created={res['created_count']}, updated={res['updated_count']}, photos={res['photos_synced']}.",
         )
+        _schedule_students_cloud_sync()
         return Response(res)
     except Exception as exc:
         msg = str(exc)

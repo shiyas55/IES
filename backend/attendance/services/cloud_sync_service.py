@@ -1038,136 +1038,286 @@ def sync_user_account_to_supabase(user, role: str) -> dict:
         return {"ok": False, "error": str(exc)}
 
 
-def sync_lightweight_students_to_supabase() -> dict:
-    """Sync ONLY lightweight core student fields (Name, Reg/Admission No, Class, Division, Roll No)
-    to Supabase so Supabase stays well under its 500 MB storage cap while full 41-col CSV data stays local."""
+def sync_students_bidirectional(alias: str = "supabase") -> dict:
+    """Two-way last-writer-wins sync for AcademicYear, SchoolClass, Division, Student & Guardian mobile."""
     if not is_supabase_target_available():
-        return {"ok": True, "skipped": True, "message": "Running directly on primary database."}
-    from students.models import AcademicYear, Division, SchoolClass, Student
+        return {"ok": True, "skipped": True, "pulled": 0, "pushed": 0, "synced_students": 0}
 
-    alias = "supabase"
+    from students.models import (
+        AcademicYear,
+        Division,
+        SchoolClass,
+        Student,
+        StudentAdditionalDetail,
+        StudentEnrollment,
+        StudentGuardian,
+        StudentTransport,
+    )
+
+    pulled = 0
+    pushed = 0
     try:
-        with transaction.atomic(using=alias):
-            year_map = {}
-            for ay in AcademicYear.objects.all():
-                remote_ay, _ = AcademicYear.objects.using(alias).update_or_create(
-                    name=ay.name,
-                    defaults={
-                        "start_date": ay.start_date,
-                        "end_date": ay.end_date,
-                        "is_current": ay.is_current,
-                        "is_active": ay.is_active,
-                    },
+        # 1) Sync AcademicYear, SchoolClass, Division two-way by natural name keys
+        local_years = {ay.name: ay for ay in AcademicYear.objects.all()}
+        remote_years = {ay.name: ay for ay in AcademicYear.objects.using(alias).all()}
+        for name, lay in local_years.items():
+            if name not in remote_years:
+                remote_years[name] = AcademicYear.objects.using(alias).create(
+                    name=lay.name,
+                    start_date=lay.start_date,
+                    end_date=lay.end_date,
+                    is_current=lay.is_current,
+                    is_active=lay.is_active,
                 )
-                year_map[str(ay.id)] = remote_ay
-
-            cls_map = {}
-            for sc in SchoolClass.objects.all():
-                remote_sc, _ = SchoolClass.objects.using(alias).update_or_create(
-                    name=sc.name,
-                    defaults={
-                        "code": sc.code,
-                        "display_order": sc.display_order,
-                        "is_active": sc.is_active,
-                    },
+        for name, ray in remote_years.items():
+            if name not in local_years:
+                local_years[name] = AcademicYear.objects.create(
+                    name=ray.name,
+                    start_date=ray.start_date,
+                    end_date=ray.end_date,
+                    is_current=ray.is_current,
+                    is_active=ray.is_active,
                 )
-                cls_map[str(sc.id)] = remote_sc
 
-            div_map = {}
-            for dv in Division.objects.select_related("school_class", "class_teacher").all():
-                remote_sc = cls_map.get(str(dv.school_class_id))
-                remote_teacher = None
-                if dv.class_teacher_id:
-                    from django.contrib.auth import get_user_model
-                    remote_teacher = (
-                        get_user_model()
-                        .objects.using(alias)
-                        .filter(username=dv.class_teacher.username)
-                        .first()
-                    )
-                remote_dv, _ = Division.objects.using(alias).update_or_create(
-                    school_class=remote_sc,
-                    name=dv.name,
-                    defaults={
-                        "class_teacher": remote_teacher,
-                        "is_active": dv.is_active,
-                    },
+        local_cls = {c.name: c for c in SchoolClass.objects.all()}
+        remote_cls = {c.name: c for c in SchoolClass.objects.using(alias).all()}
+        for name, lc in local_cls.items():
+            if name not in remote_cls:
+                remote_cls[name] = SchoolClass.objects.using(alias).create(
+                    name=lc.name, code=lc.code, display_order=lc.display_order, is_active=lc.is_active
                 )
-                div_map[str(dv.id)] = remote_dv
+        for name, rc in remote_cls.items():
+            if name not in local_cls:
+                local_cls[name] = SchoolClass.objects.create(
+                    name=rc.name, code=rc.code, display_order=rc.display_order, is_active=rc.is_active
+                )
 
-            existing_students = {
-                s.admission_number: s
-                for s in Student.objects.using(alias).all()
-            }
-            to_create: list[Student] = []
-            to_update: list[Student] = []
-            for stu in Student.objects.all():
-                rc = cls_map.get(str(stu.current_class_id)) if stu.current_class_id else None
-                rd = div_map.get(str(stu.division_id)) if stu.division_id else None
-                ry = year_map.get(str(stu.academic_year_id)) if stu.academic_year_id else None
-                rem = existing_students.get(stu.admission_number)
-                if rem is None:
-                    to_create.append(
-                        Student(
-                            admission_number=stu.admission_number,
-                            full_name=stu.full_name,
-                            current_class=rc,
-                            division=rd,
-                            roll_number=stu.roll_number,
-                            academic_year=ry,
-                            status=stu.status,
-                            whatsapp_number=stu.whatsapp_number,
-                            whatsapp_consent=stu.whatsapp_consent,
-                        )
-                    )
-                else:
-                    changed = (
-                        rem.full_name != stu.full_name
-                        or rem.current_class_id != (rc.id if rc else None)
-                        or rem.division_id != (rd.id if rd else None)
-                        or rem.roll_number != stu.roll_number
-                        or rem.academic_year_id != (ry.id if ry else None)
-                        or rem.status != stu.status
-                        or rem.whatsapp_number != stu.whatsapp_number
-                        or bool(rem.whatsapp_consent) != bool(stu.whatsapp_consent)
-                    )
-                    if changed:
-                        rem.full_name = stu.full_name
-                        rem.current_class = rc
-                        rem.division = rd
-                        rem.roll_number = stu.roll_number
-                        rem.academic_year = ry
-                        rem.status = stu.status
-                        rem.whatsapp_number = stu.whatsapp_number
-                        rem.whatsapp_consent = stu.whatsapp_consent
-                        to_update.append(rem)
+        local_divs = {(d.school_class.name, d.name): d for d in Division.objects.select_related("school_class").all()}
+        remote_divs = {
+            (d.school_class.name, d.name): d
+            for d in Division.objects.using(alias).select_related("school_class").all()
+        }
+        for key, ld in local_divs.items():
+            if key not in remote_divs and key[0] in remote_cls:
+                remote_divs[key] = Division.objects.using(alias).create(
+                    school_class=remote_cls[key[0]],
+                    name=ld.name,
+                    is_active=ld.is_active,
+                )
+        for key, rd in remote_divs.items():
+            if key not in local_divs and key[0] in local_cls:
+                local_divs[key] = Division.objects.create(
+                    school_class=local_cls[key[0]],
+                    name=rd.name,
+                    is_active=rd.is_active,
+                )
 
-            if to_create:
-                Student.objects.using(alias).bulk_create(to_create, batch_size=250)
-            if to_update:
-                Student.objects.using(alias).bulk_update(
-                    to_update,
-                    [
+        # 2) Sync Student records two-way by admission_number (Last-Writer-Wins by updated_at)
+        local_students = {
+            s.admission_number: s
+            for s in Student.objects.select_related("current_class", "division", "academic_year", "guardian").all()
+        }
+        remote_students = {
+            s.admission_number: s
+            for s in Student.objects.using(alias)
+            .select_related("current_class", "division", "academic_year", "guardian")
+            .all()
+        }
+
+        all_adms = sorted(set(local_students.keys()) | set(remote_students.keys()))
+        for adm in all_adms:
+            ls = local_students.get(adm)
+            rs = remote_students.get(adm)
+
+            if ls is None and rs is not None:
+                l_cls = local_cls.get(rs.current_class.name) if rs.current_class else None
+                l_div = (
+                    local_divs.get((rs.current_class.name, rs.division.name))
+                    if (rs.current_class and rs.division)
+                    else None
+                )
+                l_yr = local_years.get(rs.academic_year.name) if rs.academic_year else None
+                rg = getattr(rs, "guardian", None)
+                ls = Student.objects.create(
+                    admission_number=rs.admission_number,
+                    full_name=rs.full_name,
+                    gender=rs.gender or "",
+                    current_class=l_cls,
+                    division=l_div,
+                    roll_number=rs.roll_number or "",
+                    academic_year=l_yr,
+                    whatsapp_number=rs.whatsapp_number or "",
+                    whatsapp_consent=bool(rs.whatsapp_consent),
+                    status=rs.status,
+                )
+                StudentGuardian.objects.create(
+                    student=ls,
+                    fathers_name=rg.fathers_name if rg else "",
+                    guardian_mobile_no=(rg.primary_mobile() if rg else "") or rs.whatsapp_number or "",
+                )
+                StudentAdditionalDetail.objects.create(student=ls)
+                StudentTransport.objects.create(student=ls)
+                if l_yr:
+                    StudentEnrollment.objects.create(
+                        student=ls,
+                        academic_year=l_yr,
+                        school_class=l_cls,
+                        division=l_div,
+                        roll_number=ls.roll_number,
+                        status=StudentEnrollment.STATUS_ENROLLED,
+                        is_current=True,
+                    )
+                if rs.updated_at:
+                    Student.objects.filter(pk=ls.pk).update(updated_at=rs.updated_at)
+                pulled += 1
+                continue
+
+            if rs is None and ls is not None:
+                r_cls = remote_cls.get(ls.current_class.name) if ls.current_class else None
+                r_div = (
+                    remote_divs.get((ls.current_class.name, ls.division.name))
+                    if (ls.current_class and ls.division)
+                    else None
+                )
+                r_yr = remote_years.get(ls.academic_year.name) if ls.academic_year else None
+                lg = getattr(ls, "guardian", None)
+                rs = Student.objects.using(alias).create(
+                    admission_number=ls.admission_number,
+                    full_name=ls.full_name,
+                    gender=ls.gender or "",
+                    current_class=r_cls,
+                    division=r_div,
+                    roll_number=ls.roll_number or "",
+                    academic_year=r_yr,
+                    whatsapp_number=ls.whatsapp_number or "",
+                    whatsapp_consent=bool(ls.whatsapp_consent),
+                    status=ls.status,
+                )
+                StudentGuardian.objects.using(alias).create(
+                    student=rs,
+                    fathers_name=lg.fathers_name if lg else "",
+                    guardian_mobile_no=(lg.primary_mobile() if lg else "") or ls.whatsapp_number or "",
+                )
+                if ls.updated_at:
+                    Student.objects.using(alias).filter(pk=rs.pk).update(updated_at=ls.updated_at)
+                pushed += 1
+                continue
+
+            # Present in both: check if core fields differ and resolve by updated_at
+            l_cls_name = ls.current_class.name if ls.current_class else ""
+            r_cls_name = rs.current_class.name if rs.current_class else ""
+            l_div_name = ls.division.name if ls.division else ""
+            r_div_name = rs.division.name if rs.division else ""
+            l_yr_name = ls.academic_year.name if ls.academic_year else ""
+            r_yr_name = rs.academic_year.name if rs.academic_year else ""
+            lg = getattr(ls, "guardian", None)
+            rg = getattr(rs, "guardian", None)
+            l_mob = (lg.guardian_mobile_no if lg else "") or ""
+            r_mob = (rg.guardian_mobile_no if rg else "") or ""
+
+            differs = (
+                ls.full_name != rs.full_name
+                or l_cls_name != r_cls_name
+                or l_div_name != r_div_name
+                or (ls.roll_number or "") != (rs.roll_number or "")
+                or l_yr_name != r_yr_name
+                or ls.status != rs.status
+                or (ls.whatsapp_number or "") != (rs.whatsapp_number or "")
+                or bool(ls.whatsapp_consent) != bool(rs.whatsapp_consent)
+                or (ls.gender or "") != (rs.gender or "")
+                or l_mob != r_mob
+            )
+            if not differs:
+                continue
+
+            l_ts = ls.updated_at
+            r_ts = rs.updated_at
+            if r_ts and (not l_ts or r_ts > l_ts):
+                l_cls_obj = local_cls.get(r_cls_name) if r_cls_name else None
+                l_div_obj = local_divs.get((r_cls_name, r_div_name)) if (r_cls_name and r_div_name) else None
+                l_yr_obj = local_years.get(r_yr_name) if r_yr_name else None
+                ls.full_name = rs.full_name
+                ls.gender = rs.gender or ""
+                ls.current_class = l_cls_obj
+                ls.division = l_div_obj
+                ls.roll_number = rs.roll_number or ""
+                ls.academic_year = l_yr_obj
+                ls.whatsapp_number = rs.whatsapp_number or ""
+                ls.whatsapp_consent = bool(rs.whatsapp_consent)
+                ls.status = rs.status
+                ls.save(
+                    update_fields=[
                         "full_name",
+                        "gender",
                         "current_class",
                         "division",
                         "roll_number",
                         "academic_year",
-                        "status",
                         "whatsapp_number",
                         "whatsapp_consent",
-                    ],
-                    batch_size=250,
+                        "status",
+                        "updated_at",
+                    ]
                 )
-            synced_students = len(to_create) + len(to_update)
+                Student.objects.filter(pk=ls.pk).update(updated_at=r_ts)
+                if rg:
+                    lg_obj, _ = StudentGuardian.objects.get_or_create(student=ls)
+                    lg_obj.fathers_name = rg.fathers_name or lg_obj.fathers_name
+                    lg_obj.guardian_mobile_no = rg.guardian_mobile_no or ls.whatsapp_number or lg_obj.guardian_mobile_no
+                    lg_obj.save()
+                pulled += 1
+            else:
+                r_cls_obj = remote_cls.get(l_cls_name) if l_cls_name else None
+                r_div_obj = remote_divs.get((l_cls_name, l_div_name)) if (l_cls_name and l_div_name) else None
+                r_yr_obj = remote_years.get(l_yr_name) if l_yr_name else None
+                rs.full_name = ls.full_name
+                rs.gender = ls.gender or ""
+                rs.current_class = r_cls_obj
+                rs.division = r_div_obj
+                rs.roll_number = ls.roll_number or ""
+                rs.academic_year = r_yr_obj
+                rs.whatsapp_number = ls.whatsapp_number or ""
+                rs.whatsapp_consent = bool(ls.whatsapp_consent)
+                rs.status = ls.status
+                rs.save(
+                    using=alias,
+                    update_fields=[
+                        "full_name",
+                        "gender",
+                        "current_class",
+                        "division",
+                        "roll_number",
+                        "academic_year",
+                        "whatsapp_number",
+                        "whatsapp_consent",
+                        "status",
+                        "updated_at",
+                    ],
+                )
+                if l_ts:
+                    Student.objects.using(alias).filter(pk=rs.pk).update(updated_at=l_ts)
+                if lg:
+                    rg_obj, _ = StudentGuardian.objects.using(alias).get_or_create(student=rs)
+                    rg_obj.fathers_name = lg.fathers_name or rg_obj.fathers_name
+                    rg_obj.guardian_mobile_no = lg.guardian_mobile_no or ls.whatsapp_number or rg_obj.guardian_mobile_no
+                    rg_obj.save(using=alias)
+                pushed += 1
+
         return {
             "ok": True,
-            "synced_students": synced_students,
-            "mode": "LIGHTWEIGHT_500MB_SAFE",
+            "pulled": pulled,
+            "pushed": pushed,
+            "synced_students": pulled + pushed,
+            "mode": "BIDIRECTIONAL_500MB_SAFE",
         }
     except Exception as exc:
-        logger.warning("Lightweight student cloud sync failed: %s", exc)
-        return {"ok": False, "error": str(exc)}
+        logger.warning("Bidirectional student cloud sync failed: %s", exc)
+        return {"ok": False, "pulled": pulled, "pushed": pushed, "error": str(exc)}
+
+
+def sync_lightweight_students_to_supabase() -> dict:
+    """Backward-compatible wrapper performing bidirectional lightweight student sync with Supabase."""
+    return sync_students_bidirectional(alias="supabase")
 
 
 def sync_student_attendance_bidirectional(days_back: int = 7, alias: str = "supabase") -> dict:
@@ -1180,7 +1330,11 @@ def sync_student_attendance_bidirectional(days_back: int = 7, alias: str = "supa
     cutoff = timezone.localdate() - timedelta(days=max(1, int(days_back or 7)))
     pulled = 0
     pushed = 0
+    stu_sync = {"pulled": 0, "pushed": 0}
     try:
+        # 0) Ensure newly added/updated students & classes exist on both sides before syncing attendance
+        stu_sync = sync_students_bidirectional(alias=alias)
+
         local_students_by_adm = {
             s.admission_number: s
             for s in Student.objects.select_related("current_class", "division").all()
@@ -1328,7 +1482,13 @@ def sync_student_attendance_bidirectional(days_back: int = 7, alias: str = "supa
                 StudentAttendance.objects.using(alias).filter(pk=rrec.pk).update(updated_at=l_ts)
             pushed += 1
 
-        return {"ok": True, "pulled": pulled, "pushed": pushed}
+        return {
+            "ok": True,
+            "pulled": pulled,
+            "pushed": pushed,
+            "students_pulled": stu_sync.get("pulled", 0),
+            "students_pushed": stu_sync.get("pushed", 0),
+        }
     except Exception as exc:
         logger.warning("Student attendance cloud sync error: %s", exc)
         return {"ok": False, "pulled": pulled, "pushed": pushed, "error": str(exc)}

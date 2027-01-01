@@ -801,5 +801,25 @@ class GJSchoolStudentSyncTests(TestCase):
         self.assertEqual(res3["entered_count"], 0)
         self.assertEqual(res3["not_entered_count"], 2)
 
+        # Quick register & PATCH trigger two-way student cloud sync helper
+        with patch("students.views._try_sync_students_cloud", return_value={"ok": True, "pulled": 0, "pushed": 1}) as m_sync:
+            reg = self.client.post(
+                "/api/students/quick-register/",
+                {
+                    "admission_number": "901",
+                    "full_name": "Synced Student",
+                    "class_id": str(c5.id),
+                    "division_id": str(d5b.id),
+                    "whatsapp_number": "9847000901",
+                },
+                format="json",
+            )
+            self.assertEqual(reg.status_code, 201)
+            self.assertGreaterEqual(m_sync.call_count, 1)
+            sid = reg.json()["id"]
+            upd = self.client.patch(f"/api/students/{sid}/", {"full_name": "Synced Student Edited"}, format="json")
+            self.assertEqual(upd.status_code, 200)
+            self.assertGreaterEqual(m_sync.call_count, 2)
+
 
 
