@@ -25,6 +25,7 @@ urlpatterns = [
     path("django-admin/", admin.site.urls),
     path("api/students/", include("students.urls")),
     path("api/store/", include("store.urls")),
+    path("api/campus/", include("campus.urls")),
     path("api/", include("attendance.urls")),
 ]
 

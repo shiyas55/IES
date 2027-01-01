@@ -39,6 +39,7 @@ INSTALLED_APPS = [
     "attendance",
     "students",
     "store",
+    "campus",
 ]
 
 MIDDLEWARE = [

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { apiRequest, getStoredToken, getStoredUser, setStoredToken, setStoredUser } from "./api/client";
 import { subscribeAttendanceRealtime } from "./lib/supabaseClient";
-import Layout, { ALL_NAV_ITEMS, getAllowedNavItems } from "./components/Layout";
+import Layout, { ALL_NAV_ITEMS, detectIsLocalPc, getAllowedNavItems } from "./components/Layout";
 import LoginPage from "./pages/LoginPage";
 import DashboardPage from "./pages/DashboardPage";
 import TeachersPage from "./pages/TeachersPage";
@@ -38,6 +38,10 @@ import {
   StoreSettingsPage,
 } from "./pages/store/StoreReportsAndSettingsPage";
 
+// Local-PC-Only 3D Campus & Timetable
+import School3DPlanPage from "./pages/campus/School3DPlanPage";
+import SchoolTimetablePage from "./pages/campus/SchoolTimetablePage";
+
 function detectLoginPortal(pathname) {
   const clean = (pathname || "/").replace(/\/+$/, "") || "/";
   if (clean === "/teacher-login" || clean === "/login/teacher") return "TEACHER";
@@ -45,9 +49,9 @@ function detectLoginPortal(pathname) {
   return "DEFAULT";
 }
 
-function pageIdFromPath(pathname, role) {
+function pageIdFromPath(pathname, role, isLocalPc = true) {
   const clean = (pathname || "/").replace(/\/+$/, "") || "/";
-  const allowed = getAllowedNavItems(role);
+  const allowed = getAllowedNavItems(role, isLocalPc);
   const byPath = allowed.find((item) => item.path === clean);
   if (byPath) return byPath.id;
   if (role === "REPORT_VIEWER") return "reports";
@@ -67,7 +71,8 @@ export default function App() {
   const [activePage, setActivePage] = useState(() =>
     pageIdFromPath(
       typeof window !== "undefined" ? window.location.pathname : "/",
-      getStoredToken() ? getStoredUser()?.role : null
+      getStoredToken() ? getStoredUser()?.role : null,
+      detectIsLocalPc(null, getStoredToken() ? getStoredUser() : null)
     )
   );
   const [selectedDate, setSelectedDate] = useState("");
@@ -78,9 +83,11 @@ export default function App() {
   const [isOnline, setIsOnline] = useState(typeof navigator !== "undefined" ? navigator.onLine : true);
   const [lastUpdatedAt, setLastUpdatedAt] = useState(null);
 
+  const isLocalPc = detectIsLocalPc(syncStatus, user);
+
   const navigateTo = useCallback(
     (pageId) => {
-      const allowed = getAllowedNavItems(user?.role);
+      const allowed = getAllowedNavItems(user?.role, isLocalPc);
       const target = allowed.find((n) => n.id === pageId) || allowed[0];
       if (!target) return;
       setActivePage(target.id);
@@ -88,17 +95,17 @@ export default function App() {
         window.history.pushState({ pageId: target.id }, "", target.path);
       }
     },
-    [user?.role]
+    [user?.role, isLocalPc]
   );
 
   useEffect(() => {
     const onPop = () => {
       setLoginPortal(detectLoginPortal(window.location.pathname));
-      setActivePage(pageIdFromPath(window.location.pathname, user?.role));
+      setActivePage(pageIdFromPath(window.location.pathname, user?.role, isLocalPc));
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, [user?.role]);
+  }, [user?.role, isLocalPc]);
 
   const loadSyncStatus = useCallback(() => {
     apiRequest("/sync/status/")
@@ -405,6 +412,22 @@ export default function App() {
         return <StoreReportsPage />;
       case "store_settings":
         return <StoreSettingsPage userRole={user.role} isSuperAdmin={isSuperAdmin} />;
+
+      // Local-PC-Only School 3D Plan & Timetable
+      case "campus_3d":
+        return isLocalPc ? (
+          <School3DPlanPage
+            userRole={user.role}
+            onOpenTimetable={() => navigateTo("campus_timetable")}
+          />
+        ) : null;
+      case "campus_timetable":
+        return isLocalPc ? (
+          <SchoolTimetablePage
+            userRole={user.role}
+            onOpen3D={() => navigateTo("campus_3d")}
+          />
+        ) : null;
       default:
         return null;
     }

@@ -246,3 +246,41 @@ export const storeApi = {
     apiRequest("/store/settings/", { method: "PATCH", body: JSON.stringify(data) }),
   auditLogs: () => apiRequest("/store/audit-logs/"),
 };
+
+export const campusApi = {
+  liveState: (params = {}) => {
+    const qs = new URLSearchParams(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== "")
+    ).toString();
+    return apiRequest(`/campus/live-state/${qs ? `?${qs}` : ""}`);
+  },
+  timetable: (dayOfWeek = "ALL") =>
+    apiRequest(`/campus/timetable/?day_of_week=${encodeURIComponent(dayOfWeek)}`),
+  upsertSlot: (data) =>
+    apiRequest("/campus/timetable/slot/", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  periods: () => apiRequest("/campus/periods/"),
+  savePeriod: (data) =>
+    apiRequest("/campus/periods/", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  rooms: () => apiRequest("/campus/rooms/"),
+  saveRoom: (data) =>
+    apiRequest("/campus/rooms/", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  assignSubstitute: (data) =>
+    apiRequest("/campus/assign-substitute/", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  markTeacherLeave: (data) =>
+    apiRequest("/campus/mark-teacher-leave/", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+};

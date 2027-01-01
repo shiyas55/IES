@@ -35,6 +35,8 @@ import {
   Download,
   Share,
   Smartphone,
+  Box,
+  Bell,
 } from "lucide-react";
 
 export const ATTENDANCE_NAV_ITEMS = [
@@ -76,13 +78,34 @@ export const STORE_NAV_ITEMS = [
   { id: "store_settings", label: "Settings", icon: Settings, portal: "store", path: "/store/settings" },
 ];
 
+export const CAMPUS_NAV_ITEMS = [
+  { id: "campus_3d", label: "3D School Live Plan", icon: Box, portal: "campus", path: "/campus/3d" },
+  { id: "campus_timetable", label: "Bell & Timetable", icon: Bell, portal: "campus", path: "/campus/timetable" },
+];
+
 export const ALL_NAV_ITEMS = [
   ...ATTENDANCE_NAV_ITEMS,
   ...STUDENTS_NAV_ITEMS,
   ...STORE_NAV_ITEMS,
+  ...CAMPUS_NAV_ITEMS,
 ];
 
-export function getAllowedNavItems(role) {
+export function detectIsLocalPc(syncStatus, user) {
+  if (syncStatus && typeof syncStatus.is_local_pc === "boolean") {
+    return syncStatus.is_local_pc;
+  }
+  if (user && typeof user.is_local_pc === "boolean") {
+    return user.is_local_pc;
+  }
+  if (typeof window !== "undefined") {
+    return /^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/i.test(
+      window.location.hostname || ""
+    );
+  }
+  return false;
+}
+
+export function getAllowedNavItems(role, isLocalPc = true) {
   if (role === "REPORT_VIEWER") {
     return ATTENDANCE_NAV_ITEMS.filter((n) => n.id === "reports");
   }
@@ -128,9 +151,12 @@ export function getAllowedNavItems(role) {
           "store_reports",
         ].includes(n.id)
       ),
+      ...(isLocalPc ? CAMPUS_NAV_ITEMS : []),
     ];
   }
-  return ALL_NAV_ITEMS;
+  return isLocalPc
+    ? ALL_NAV_ITEMS
+    : ALL_NAV_ITEMS.filter((n) => n.portal !== "campus");
 }
 
 export default function Layout({
@@ -201,10 +227,11 @@ export default function Layout({
   };
 
   const role = user?.role || "VIEWER";
+  const isLocalPc = detectIsLocalPc(syncStatus, user);
   const isReportOnly = role === "REPORT_VIEWER";
   const isTeacherOnly = role === "TEACHER";
   const isSingleView = isReportOnly || isTeacherOnly;
-  const allowedItems = getAllowedNavItems(role);
+  const allowedItems = getAllowedNavItems(role, isLocalPc);
 
   const activeNav = allowedItems.find((n) => n.id === activePage) || allowedItems[0];
   const activePortal = activeNav?.portal || "attendance";
@@ -213,6 +240,7 @@ export default function Layout({
     { id: "store", label: "Store", icon: ShoppingBag },
     { id: "students", label: "Students", icon: GraduationCap },
     { id: "attendance", label: "Staff", icon: CalendarCheck },
+    ...(isLocalPc ? [{ id: "campus", label: "School 3D", icon: Box }] : []),
   ].filter((p) => allowedItems.some((item) => item.portal === p.id));
 
   const visibleNavItems = allowedItems.filter((item) => item.portal === activePortal);
@@ -242,6 +270,8 @@ export default function Layout({
       ? "School Store"
       : activePortal === "students"
       ? "Students"
+      : activePortal === "campus"
+      ? "School 3D Plan (Local PC)"
       : "Attendance";
 
   return (
@@ -276,6 +306,8 @@ export default function Layout({
                   ? "School Store & Billing"
                   : activePortal === "students"
                   ? "Central Student ERP"
+                  : activePortal === "campus"
+                  ? "3D School Plan (Local PC)"
                   : "Melattur · Attendance ERP"}
               </p>
             </div>
@@ -291,7 +323,11 @@ export default function Layout({
 
         {/* Portal Switcher */}
         {availablePortals.length > 1 && (
-          <div className="px-2.5 py-2.5 border-b border-white/10 grid grid-cols-3 gap-1.5 shrink-0">
+          <div
+            className={`px-2.5 py-2.5 border-b border-white/10 grid gap-1.5 shrink-0 ${
+              availablePortals.length >= 4 ? "grid-cols-2" : "grid-cols-3"
+            }`}
+          >
             {availablePortals.map((p) => {
               const PIcon = p.icon;
               const isAct = activePortal === p.id;

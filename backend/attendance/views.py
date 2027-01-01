@@ -246,6 +246,7 @@ def _build_sync_status_payload(force_refresh: bool = False) -> dict:
         last_error = last_any.error_message if last_any and last_any.status == SyncLog.STATUS_FAILED else ""
 
     payload = {
+        "is_local_pc": not on_vercel,
         "mode": mode,
         "connected": connected,
         "worker_online": hb_recent,
@@ -387,6 +388,7 @@ def login_view(request):
                 "is_superuser": bool(user.is_superuser),
                 "assigned_divisions": _user_assigned_divisions(user),
                 "last_login_log": last_login_info,
+                "is_local_pc": not bool(os.getenv("VERCEL")),
             },
         }
     )
@@ -448,6 +450,7 @@ def me_view(request):
             "is_superuser": bool(request.user.is_superuser),
             "assigned_divisions": _user_assigned_divisions(request.user),
             "last_login_log": last_login_info,
+            "is_local_pc": not bool(os.getenv("VERCEL")),
         }
     )
 
