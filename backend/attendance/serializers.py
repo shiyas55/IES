@@ -399,6 +399,7 @@ class WhatsAppDeliveryLogSerializer(serializers.ModelSerializer):
 class UserAccountSerializer(serializers.ModelSerializer):
     role = serializers.CharField(source="profile.role", read_only=True, default="VIEWER")
     assigned_divisions = serializers.SerializerMethodField()
+    last_login_log = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -412,6 +413,7 @@ class UserAccountSerializer(serializers.ModelSerializer):
             "role",
             "assigned_divisions",
             "last_login",
+            "last_login_log",
         ]
 
     def get_assigned_divisions(self, obj):
@@ -426,6 +428,21 @@ class UserAccountSerializer(serializers.ModelSerializer):
             }
             for d in Division.objects.filter(class_teacher=obj).select_related("school_class")
         ]
+
+    def get_last_login_log(self, obj):
+        from students.models import TeacherLoginLog
+
+        tlog = TeacherLoginLog.objects.filter(teacher=obj).order_by("-logged_in_at").first()
+        if not tlog:
+            return None
+        return {
+            "status": tlog.status,
+            "logged_in_at": tlog.logged_in_at.isoformat(),
+            "device_label": tlog.device_label,
+            "source": tlog.source,
+            "portal": tlog.portal,
+            "ip_address": tlog.ip_address,
+        }
 
 
 class AttendanceRuleVersionSerializer(serializers.ModelSerializer):

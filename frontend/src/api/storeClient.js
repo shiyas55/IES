@@ -86,6 +86,8 @@ export const studentsApi = {
     ).toString();
     return apiRequest(`/students/attendance/teacher-confirm-list/${qs ? `?${qs}` : ""}`);
   },
+  clearTeacherLoginLogs: () =>
+    apiRequest("/students/attendance/teacher-login-logs/", { method: "DELETE" }),
   sendTeacherConfirmWhatsApp: (data) =>
     apiRequest("/students/attendance/send-teacher-confirm-whatsapp/", {
       method: "POST",

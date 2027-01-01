@@ -25,6 +25,23 @@ function formatClassDiv(clsName, divName) {
   return `${clsName} - ${divName}`;
 }
 
+function formatLoginShort(iso) {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    const now = new Date();
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    const tStr = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    if (sameDay) return `Today ${tStr}`;
+    return `${d.toLocaleDateString([], { day: "2-digit", month: "short" })} ${tStr}`;
+  } catch {
+    return iso;
+  }
+}
+
 export default function StudentAttendancePage({ userRole }) {
   const isTeacher = userRole === "TEACHER";
   const canMark = ["ADMIN", "TEACHER"].includes(userRole);
@@ -199,6 +216,18 @@ export default function StudentAttendancePage({ userRole }) {
       alert(err.message);
     } finally {
       setSendingConfirmKey("");
+    }
+  };
+
+  const handleClearTeacherLoginLogs = async () => {
+    if (!window.confirm("Clear all temporary Class Teacher last-login logs?")) return;
+    setMsg("");
+    try {
+      await studentsApi.clearTeacherLoginLogs();
+      await loadAbsentees();
+      setMsg("Cleared temporary Class Teacher last-login logs.");
+    } catch (err) {
+      alert(err.message || "Failed to clear login logs.");
     }
   };
 
@@ -1599,6 +1628,20 @@ export default function StudentAttendancePage({ userRole }) {
               >
                 Not Marked ({confirmData.all_not_marked_count || 0})
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setClassBoardFilter("LOGGED_IN");
+                  setShowClassBoard(true);
+                }}
+                className={`px-2.5 py-1 rounded-full font-semibold border ${
+                  classBoardFilter === "LOGGED_IN"
+                    ? "bg-blue-600 text-white border-blue-600"
+                    : "bg-blue-50 text-blue-800 border-blue-200"
+                }`}
+              >
+                Logged In Today ({confirmData.all_logged_in_today_count || 0})
+              </button>
             </div>
 
             <div className="flex items-center gap-1.5 text-xs">
@@ -1631,6 +1674,20 @@ export default function StudentAttendancePage({ userRole }) {
                 >
                   Table
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClassBoardView("logins");
+                    setShowClassBoard(true);
+                  }}
+                  className={`px-2.5 py-1 rounded-md font-semibold ${
+                    classBoardView === "logins" && showClassBoard
+                      ? "bg-white text-blue-700 shadow-2xs"
+                      : "text-slate-600"
+                  }`}
+                >
+                  Login Log ({(confirmData.teacher_login_logs || []).length})
+                </button>
               </div>
               <button
                 type="button"
@@ -1643,9 +1700,91 @@ export default function StudentAttendancePage({ userRole }) {
           </div>
 
           {showClassBoard && (() => {
+            if (classBoardView === "logins") {
+              const logsList = confirmData.teacher_login_logs || [];
+              return (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <span>
+                      Temporary Class Teacher Last Login Log · keeps only the latest login per teacher (old log is auto-deleted when a new login arrives).
+                    </span>
+                    {userRole === "ADMIN" && logsList.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearTeacherLoginLogs}
+                        className="px-2.5 py-1 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-semibold"
+                      >
+                        Clear Temp Logs
+                      </button>
+                    )}
+                  </div>
+                  {logsList.length === 0 ? (
+                    <div className="text-xs text-slate-500 py-4 text-center border border-slate-100 rounded-lg">
+                      No teacher login records captured yet.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-96 overflow-y-auto">
+                      <table className="w-full text-xs border-collapse">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
+                          <tr>
+                            <th className="text-left px-3 py-2 font-semibold">Class</th>
+                            <th className="text-left px-3 py-2 font-semibold">Teacher</th>
+                            <th className="text-left px-3 py-2 font-semibold">Username</th>
+                            <th className="text-left px-3 py-2 font-semibold">Status</th>
+                            <th className="text-left px-3 py-2 font-semibold">Last Login</th>
+                            <th className="text-left px-3 py-2 font-semibold">Device</th>
+                            <th className="text-left px-3 py-2 font-semibold">Source</th>
+                            <th className="text-left px-3 py-2 font-semibold">IP</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {logsList.map((lg) => {
+                            const isOut = lg.status === "LOGGED_OUT";
+                            const isToday = lg.logged_in_today && !isOut;
+                            return (
+                              <tr key={lg.id} className="hover:bg-slate-50">
+                                <td className="px-3 py-2 font-bold text-slate-900 whitespace-nowrap">
+                                  {lg.class_label || "—"}
+                                </td>
+                                <td className="px-3 py-2 text-slate-800">{lg.teacher_name || lg.username}</td>
+                                <td className="px-3 py-2 font-mono text-slate-600">{lg.username}</td>
+                                <td className="px-3 py-2">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                      isOut
+                                        ? "bg-slate-100 text-slate-600 border-slate-200"
+                                        : isToday
+                                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                        : "bg-blue-50 text-blue-700 border-blue-200"
+                                    }`}
+                                  >
+                                    {isOut ? "Signed Out" : isToday ? "Logged In Today" : "Logged In"}
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2 text-slate-700 whitespace-nowrap">
+                                  {formatLoginShort(lg.logged_in_at) || "—"}
+                                </td>
+                                <td className="px-3 py-2 text-slate-600">{lg.device_label || "—"}</td>
+                                <td className="px-3 py-2 text-[10px] font-mono text-slate-500">
+                                  {lg.source || "—"}
+                                </td>
+                                <td className="px-3 py-2 text-[10px] font-mono text-slate-500">
+                                  {lg.ip_address || "—"}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            }
             const boardItems = (confirmData.all_classes || []).filter((c) => {
               if (classBoardFilter === "MARKED") return c.marked_count > 0;
               if (classBoardFilter === "NOT_MARKED") return c.marked_count === 0;
+              if (classBoardFilter === "LOGGED_IN") return c.teacher_login_status === "LOGGED_IN_TODAY";
               return true;
             });
             if (boardItems.length === 0) {
@@ -1663,6 +1802,7 @@ export default function StudentAttendancePage({ userRole }) {
                       <tr>
                         <th className="text-left px-3 py-2 font-semibold">Class</th>
                         <th className="text-left px-3 py-2 font-semibold">Class Teacher</th>
+                        <th className="text-left px-3 py-2 font-semibold">Teacher Login</th>
                         <th className="text-left px-3 py-2 font-semibold">Status</th>
                         <th className="text-center px-2 py-2 font-semibold">Total</th>
                         <th className="text-center px-2 py-2 font-semibold">Marked</th>
@@ -1678,12 +1818,40 @@ export default function StudentAttendancePage({ userRole }) {
                       {boardItems.map((c) => {
                         const isNot = c.entry_state === "NOT_MARKED";
                         const isPart = c.entry_state === "PARTIAL";
+                        const lStat = c.teacher_login_status || "NEVER";
                         return (
                           <tr key={c.division_id} className="hover:bg-slate-50">
                             <td className="px-3 py-2 font-bold text-slate-900 whitespace-nowrap">{c.class_label}</td>
                             <td className="px-3 py-2 text-slate-700">
                               <div>{c.teacher_name || "Unassigned"}</div>
                               {c.teacher_phone && <div className="text-[10px] font-mono text-slate-500">{c.teacher_phone}</div>}
+                            </td>
+                            <td className="px-3 py-2 whitespace-nowrap">
+                              {lStat === "NEVER" ? (
+                                <span className="text-[10px] text-slate-400">Not Logged In</span>
+                              ) : (
+                                <div>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                                      lStat === "LOGGED_IN_TODAY"
+                                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                        : lStat === "LOGGED_OUT"
+                                        ? "bg-slate-100 text-slate-600 border-slate-200"
+                                        : "bg-blue-50 text-blue-700 border-blue-200"
+                                    }`}
+                                  >
+                                    {lStat === "LOGGED_IN_TODAY"
+                                      ? "Logged In Today"
+                                      : lStat === "LOGGED_OUT"
+                                      ? "Signed Out"
+                                      : "Logged In"}
+                                  </span>
+                                  <div className="text-[10px] text-slate-500 mt-0.5">
+                                    {formatLoginShort(c.teacher_last_login_at)}
+                                    {c.teacher_login_device ? ` · ${c.teacher_login_device}` : ""}
+                                  </div>
+                                </div>
+                              )}
                             </td>
                             <td className="px-3 py-2">
                               <span
@@ -1819,6 +1987,25 @@ export default function StudentAttendancePage({ userRole }) {
                           {c.unmarked_count > 0 && <span className="text-slate-500">U:{c.unmarked_count}</span>}
                         </div>
                       )}
+                      <div className="text-[10px] pt-0.5 border-t border-slate-200/60 flex items-center justify-between gap-1">
+                        {c.teacher_login_status && c.teacher_login_status !== "NEVER" ? (
+                          <span
+                            className={`truncate font-medium ${
+                              c.teacher_login_status === "LOGGED_IN_TODAY"
+                                ? "text-emerald-700"
+                                : c.teacher_login_status === "LOGGED_OUT"
+                                ? "text-slate-500"
+                                : "text-blue-700"
+                            }`}
+                            title={`${c.teacher_login_status}${c.teacher_login_device ? ` (${c.teacher_login_device})` : ""}`}
+                          >
+                            {c.teacher_login_status === "LOGGED_OUT" ? "Out: " : "Login: "}
+                            {formatLoginShort(c.teacher_last_login_at)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 truncate">No login log</span>
+                        )}
+                      </div>
                     </div>
                   );
                 })}

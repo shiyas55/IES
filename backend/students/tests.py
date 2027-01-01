@@ -852,5 +852,77 @@ class GJSchoolStudentSyncTests(TestCase):
             self.assertEqual(upd.status_code, 200)
             self.assertGreaterEqual(m_sync.call_count, 2)
 
+    def test_teacher_login_log_replaces_old_and_exposes_status(self):
+        from django.utils import timezone
+        from students.models import AcademicYear, Division, SchoolClass, Student, TeacherLoginLog
+
+        ay = AcademicYear.get_current()
+        c6 = SchoolClass.objects.create(name="Class 6", display_order=6)
+        d6a = Division.objects.create(school_class=c6, name="VI-A")
+        t_user = User.objects.create_user(username="6a", password="password", first_name="VI-A Teacher")
+        UserProfile.objects.create(user=t_user, role=UserProfile.ROLE_TEACHER, phone_number="9496000066")
+        d6a.class_teacher = t_user
+        d6a.save()
+        Student.objects.create(
+            admission_number="9601",
+            full_name="Class Six Kid",
+            current_class=c6,
+            division=d6a,
+            academic_year=ay,
+        )
+
+        # First teacher login creates 1 temporary log row
+        self.client.force_authenticate(user=None)
+        r1 = self.client.post(
+            "/api/auth/login/",
+            {"username": "6a", "password": "password", "portal": "TEACHER"},
+            format="json",
+            HTTP_USER_AGENT="Mozilla/5.0 (Linux; Android 13) Mobile Safari",
+        )
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r1.json()["user"]["last_login_log"]["status"], "LOGGED_IN")
+        self.assertEqual(r1.json()["user"]["last_login_log"]["device_label"], "Android Mobile")
+        self.assertEqual(TeacherLoginLog.objects.filter(teacher=t_user).count(), 1)
+        first_id = TeacherLoginLog.objects.get(teacher=t_user).id
+
+        # Second teacher login deletes the old log row and stores only the latest one
+        r2 = self.client.post(
+            "/api/auth/login/",
+            {"username": "6a", "password": "password", "portal": "TEACHER"},
+            format="json",
+            HTTP_USER_AGENT="Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)",
+        )
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(TeacherLoginLog.objects.filter(teacher=t_user).count(), 1)
+        second_log = TeacherLoginLog.objects.get(teacher=t_user)
+        self.assertNotEqual(second_log.id, first_id)
+        self.assertEqual(second_log.device_label, "iPhone")
+        self.assertEqual(second_log.class_label, "Class 6 - VI-A")
+
+        # Admin sees teacher login status & last login in teacher-confirm-list
+        today_str = timezone.localdate().isoformat()
+        self.client.force_authenticate(user=self.admin)
+        board = self.client.get(f"/api/students/attendance/teacher-confirm-list/?date={today_str}").json()
+        self.assertEqual(board["all_logged_in_today_count"], 1)
+        self.assertEqual(len(board["teacher_login_logs"]), 1)
+        cls_entry = next(c for c in board["all_classes"] if c["division_id"] == str(d6a.id))
+        self.assertEqual(cls_entry["teacher_login_status"], "LOGGED_IN_TODAY")
+        self.assertEqual(cls_entry["teacher_login_device"], "iPhone")
+
+        # Teacher logout flips status to LOGGED_OUT without losing last login timestamp
+        self.client.force_authenticate(user=t_user)
+        out = self.client.post("/api/auth/logout/", {}, format="json")
+        self.assertEqual(out.status_code, 200)
+        second_log.refresh_from_db()
+        self.assertEqual(second_log.status, TeacherLoginLog.STATUS_LOGGED_OUT)
+
+        # Admin can clear temporary login logs cleanly
+        self.client.force_authenticate(user=self.admin)
+        clr = self.client.delete("/api/students/attendance/teacher-login-logs/")
+        self.assertEqual(clr.status_code, 200)
+        self.assertEqual(clr.json()["deleted_count"], 1)
+        self.assertEqual(TeacherLoginLog.objects.count(), 0)
+
+
 
 

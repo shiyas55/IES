@@ -345,6 +345,36 @@ def login_view(request):
         summary=f"User '{user.username}' logged in ({role}).",
         ip_address=_client_ip(request),
     )
+    last_login_info = None
+    if role == UserProfile.ROLE_TEACHER:
+        try:
+            from students.models import TeacherLoginLog
+            from attendance.services.cloud_sync_service import sync_single_teacher_login_log_to_supabase
+
+            tlog = TeacherLoginLog.record_login(
+                user=user,
+                portal=portal_mode or "TEACHER",
+                ip_address=_client_ip(request),
+                user_agent=request.META.get("HTTP_USER_AGENT", ""),
+                status_val=TeacherLoginLog.STATUS_LOGGED_IN,
+            )
+            last_login_info = {
+                "status": tlog.status,
+                "logged_in_at": tlog.logged_in_at.isoformat(),
+                "device_label": tlog.device_label,
+                "source": tlog.source,
+                "portal": tlog.portal,
+            }
+            if is_supabase_target_available():
+                import threading
+
+                threading.Thread(
+                    target=sync_single_teacher_login_log_to_supabase,
+                    args=(user.username,),
+                    daemon=True,
+                ).start()
+        except Exception:
+            last_login_info = None
     return Response(
         {
             "token": token.key,
@@ -356,6 +386,7 @@ def login_view(request):
                 "role": role,
                 "is_superuser": bool(user.is_superuser),
                 "assigned_divisions": _user_assigned_divisions(user),
+                "last_login_log": last_login_info,
             },
         }
     )
@@ -365,6 +396,22 @@ def login_view(request):
 @permission_classes([IsAuthenticated])
 def logout_view(request):
     _record_audit(request, "LOGOUT", "User", str(request.user.id), f"User '{request.user.username}' logged out.")
+    if get_user_role(request.user) == UserProfile.ROLE_TEACHER:
+        try:
+            from students.models import TeacherLoginLog
+            from attendance.services.cloud_sync_service import sync_single_teacher_login_log_to_supabase
+
+            TeacherLoginLog.mark_logged_out(request.user)
+            if is_supabase_target_available():
+                import threading
+
+                threading.Thread(
+                    target=sync_single_teacher_login_log_to_supabase,
+                    args=(request.user.username,),
+                    daemon=True,
+                ).start()
+        except Exception:
+            pass
     # Keep token alive for other devices unless explicitly signing out everywhere
     if str(request.data.get("all_devices", "")).lower() in ("1", "true", "yes"):
         Token.objects.filter(user=request.user).delete()
@@ -374,15 +421,33 @@ def logout_view(request):
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def me_view(request):
+    role = get_user_role(request.user)
+    last_login_info = None
+    if role == UserProfile.ROLE_TEACHER:
+        try:
+            from students.models import TeacherLoginLog
+
+            tlog = TeacherLoginLog.objects.filter(teacher=request.user).order_by("-logged_in_at").first()
+            if tlog:
+                last_login_info = {
+                    "status": tlog.status,
+                    "logged_in_at": tlog.logged_in_at.isoformat(),
+                    "device_label": tlog.device_label,
+                    "source": tlog.source,
+                    "portal": tlog.portal,
+                }
+        except Exception:
+            last_login_info = None
     return Response(
         {
             "id": request.user.id,
             "username": request.user.username,
             "first_name": request.user.first_name,
             "email": request.user.email,
-            "role": get_user_role(request.user),
+            "role": role,
             "is_superuser": bool(request.user.is_superuser),
             "assigned_divisions": _user_assigned_divisions(request.user),
+            "last_login_log": last_login_info,
         }
     )
 

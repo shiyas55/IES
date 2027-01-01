@@ -1253,18 +1253,34 @@ export default function SettingsPage({ userRole, studentMode = false }) {
                         : d.class_teacher_username || suggestDivisionUsername(c.name, d.name);
                     const pwd = draft.password || "";
                     const isAssigned = Boolean(d.class_teacher_username);
+                    const matchedUser = users.find((u) => u.username === d.class_teacher_username);
+                    const tLog = matchedUser?.last_login_log;
                     return (
                       <tr key={d.id} className="hover:bg-slate-50">
                         <td className="px-3 py-2 font-semibold text-slate-900 whitespace-nowrap">
-                          {c.name} · {d.name}
-                          {isAssigned ? (
-                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px]">
-                              Active
-                            </span>
-                          ) : (
-                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 text-[10px]">
-                              Not Set
-                            </span>
+                          <div>
+                            {c.name} · {d.name}
+                            {isAssigned ? (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px]">
+                                Active
+                              </span>
+                            ) : (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 text-[10px]">
+                                Not Set
+                              </span>
+                            )}
+                          </div>
+                          {tLog?.logged_in_at && (
+                            <div className="text-[10px] font-normal text-blue-700 mt-0.5">
+                              {tLog.status === "LOGGED_OUT" ? "Signed out" : "Last login"}:{" "}
+                              {new Date(tLog.logged_in_at).toLocaleString([], {
+                                day: "2-digit",
+                                month: "short",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                              {tLog.device_label ? ` (${tLog.device_label})` : ""}
+                            </div>
                           )}
                         </td>
                         <td className="px-2.5 py-1.5">

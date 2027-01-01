@@ -1557,6 +1557,7 @@ def sync_student_attendance_bidirectional(days_back: int = 7, alias: str = "supa
                 StudentAttendance.objects.using(alias).filter(pk=rrec.pk).update(updated_at=l_ts)
             pushed += 1
 
+        teacher_login_sync = sync_teacher_login_logs_bidirectional(alias=alias)
         standalone_sync = sync_standalone_student_supabase(days_back=days_back)
         return {
             "ok": True,
@@ -1564,11 +1565,145 @@ def sync_student_attendance_bidirectional(days_back: int = 7, alias: str = "supa
             "pushed": pushed,
             "students_pulled": stu_sync.get("pulled", 0),
             "students_pushed": stu_sync.get("pushed", 0),
+            "teacher_logins_synced": teacher_login_sync,
             "standalone_synced": standalone_sync,
         }
     except Exception as exc:
         logger.warning("Student attendance cloud sync error: %s", exc)
         return {"ok": False, "pulled": pulled, "pushed": pushed, "error": str(exc)}
+
+
+def sync_teacher_login_logs_bidirectional(alias: str = "supabase") -> dict:
+    """Two-way sync of temporary TeacherLoginLog (1 latest row per teacher; old row deleted on update)."""
+    if not is_supabase_target_available():
+        return {"ok": True, "skipped": True, "pulled": 0, "pushed": 0}
+
+    from django.contrib.auth import get_user_model
+    from django.db.models import Q
+    from students.models import TeacherLoginLog
+
+    UserModel = get_user_model()
+    pulled = 0
+    pushed = 0
+    try:
+        local_logs = {
+            log.username.lower(): log
+            for log in TeacherLoginLog.objects.select_related("teacher").all()
+        }
+        remote_logs = {
+            log.username.lower(): log
+            for log in TeacherLoginLog.objects.using(alias).select_related("teacher").all()
+        }
+        local_users = {u.username.lower(): u for u in UserModel.objects.all()}
+        remote_users = {u.username.lower(): u for u in UserModel.objects.using(alias).all()}
+
+        # 1) Pull newer logins from Supabase -> Local SQLite (delete old local row first)
+        for uname_low, rlog in remote_logs.items():
+            luser = local_users.get(uname_low)
+            if not luser:
+                continue
+            llog = local_logs.get(uname_low)
+            needs_pull = (
+                llog is None
+                or (rlog.logged_in_at and (not llog.logged_in_at or rlog.logged_in_at > llog.logged_in_at))
+                or (rlog.logged_in_at == (llog.logged_in_at if llog else None) and rlog.status != (llog.status if llog else ""))
+            )
+            if not needs_pull:
+                continue
+            with transaction.atomic():
+                TeacherLoginLog.objects.filter(
+                    Q(teacher=luser) | Q(username__iexact=rlog.username)
+                ).delete()
+                local_logs[uname_low] = TeacherLoginLog.objects.create(
+                    teacher=luser,
+                    username=rlog.username,
+                    teacher_name=rlog.teacher_name,
+                    class_label=rlog.class_label,
+                    portal=rlog.portal,
+                    status=rlog.status,
+                    device_label=rlog.device_label,
+                    ip_address=rlog.ip_address,
+                    source=rlog.source,
+                    logged_in_at=rlog.logged_in_at,
+                )
+            pulled += 1
+
+        # 2) Push newer local logins -> Supabase (delete old remote row first)
+        for uname_low, llog in local_logs.items():
+            ruser = remote_users.get(uname_low)
+            if not ruser:
+                continue
+            rlog = remote_logs.get(uname_low)
+            needs_push = (
+                rlog is None
+                or (llog.logged_in_at and (not rlog.logged_in_at or llog.logged_in_at > rlog.logged_in_at))
+                or (llog.logged_in_at == (rlog.logged_in_at if rlog else None) and llog.status != (rlog.status if rlog else ""))
+            )
+            if not needs_push:
+                continue
+            with transaction.atomic(using=alias):
+                TeacherLoginLog.objects.using(alias).filter(
+                    Q(teacher=ruser) | Q(username__iexact=llog.username)
+                ).delete()
+                TeacherLoginLog.objects.using(alias).create(
+                    teacher=ruser,
+                    username=llog.username,
+                    teacher_name=llog.teacher_name,
+                    class_label=llog.class_label,
+                    portal=llog.portal,
+                    status=llog.status,
+                    device_label=llog.device_label,
+                    ip_address=llog.ip_address,
+                    source=llog.source,
+                    logged_in_at=llog.logged_in_at,
+                )
+            pushed += 1
+
+        return {"ok": True, "pulled": pulled, "pushed": pushed}
+    except Exception as exc:
+        logger.warning("Teacher login log cloud sync error: %s", exc)
+        return {"ok": False, "pulled": pulled, "pushed": pushed, "error": str(exc)}
+
+
+def sync_single_teacher_login_log_to_supabase(username: str) -> dict:
+    """Fast push of a single teacher's latest login log to Supabase (deleting old row)."""
+    import sys
+
+    if ("test" in sys.argv) or not is_supabase_target_available() or not username:
+        return {"ok": True, "skipped": True}
+    from django.contrib.auth import get_user_model
+    from django.db.models import Q
+    from students.models import TeacherLoginLog
+
+    UserModel = get_user_model()
+    alias = "supabase"
+    try:
+        llog = TeacherLoginLog.objects.filter(username__iexact=username).order_by("-logged_in_at").first()
+        if not llog:
+            return {"ok": True, "skipped": True}
+        ruser = UserModel.objects.using(alias).filter(username__iexact=username).first()
+        if not ruser:
+            return {"ok": True, "skipped": True}
+        with transaction.atomic(using=alias):
+            TeacherLoginLog.objects.using(alias).filter(
+                Q(teacher=ruser) | Q(username__iexact=llog.username)
+            ).delete()
+            TeacherLoginLog.objects.using(alias).create(
+                teacher=ruser,
+                username=llog.username,
+                teacher_name=llog.teacher_name,
+                class_label=llog.class_label,
+                portal=llog.portal,
+                status=llog.status,
+                device_label=llog.device_label,
+                ip_address=llog.ip_address,
+                source=llog.source,
+                logged_in_at=llog.logged_in_at,
+            )
+        return {"ok": True}
+    except Exception as exc:
+        logger.warning("Single teacher login sync error for '%s': %s", username, exc)
+        return {"ok": False, "error": str(exc)}
 
 
 def sync_standalone_student_supabase(days_back: int = 7) -> dict:

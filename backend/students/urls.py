@@ -22,6 +22,7 @@ urlpatterns = [
     path("attendance/absentees/", views.student_absentees_list_view, name="students-attendance-absentees"),
     path("attendance/send-absent-whatsapp/", views.send_student_absent_whatsapp_view, name="students-attendance-send-absent-wa"),
     path("attendance/teacher-confirm-list/", views.student_teacher_confirm_list_view, name="students-attendance-teacher-confirm-list"),
+    path("attendance/teacher-login-logs/", views.student_teacher_login_logs_view, name="students-attendance-teacher-login-logs"),
     path("attendance/send-teacher-confirm-whatsapp/", views.send_teacher_confirm_whatsapp_view, name="students-attendance-send-teacher-confirm-wa"),
     path("attendance/sync-cloud/", views.sync_student_attendance_now_view, name="students-attendance-sync-cloud"),
     path("check-whatsapp-numbers/", views.check_student_whatsapp_numbers_view, name="students-check-whatsapp-numbers"),

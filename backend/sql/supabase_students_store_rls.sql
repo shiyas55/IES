@@ -127,3 +127,20 @@ DROP POLICY IF EXISTS store_payments_insert_policy ON public.store_payments;
 CREATE POLICY store_payments_insert_policy ON public.store_payments
   FOR INSERT TO authenticated
   WITH CHECK ((SELECT public.ies_current_role()) IN ('ADMIN', 'STOREKEEPER', 'ACCOUNTANT'));
+
+-- Temporary Class Teacher Last Login Logs (1 row per teacher)
+ALTER TABLE public.teacher_login_logs ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS teacher_login_logs_select_policy ON public.teacher_login_logs;
+CREATE POLICY teacher_login_logs_select_policy ON public.teacher_login_logs
+  FOR SELECT TO authenticated
+  USING (
+    (SELECT public.ies_current_role()) IN ('ADMIN', 'PRINCIPAL')
+    OR (
+      (SELECT public.ies_current_role()) = 'TEACHER'
+      AND teacher_id IN (
+        SELECT u.id FROM public.auth_user u
+        WHERE u.email = (SELECT auth.jwt() ->> 'email')
+      )
+    )
+  );

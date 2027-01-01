@@ -380,3 +380,120 @@ class StudentPhotoConfig(models.Model):
         if raw:
             return Path(raw).expanduser()
         return Path(settings.BASE_DIR).parent / "student_photos"
+
+
+def detect_device_label(user_agent: str) -> str:
+    """Summarize browser User-Agent into a concise device label."""
+    ua = (user_agent or "").lower()
+    if not ua:
+        return ""
+    if "android" in ua:
+        return "Android Mobile"
+    if "iphone" in ua:
+        return "iPhone"
+    if "ipad" in ua:
+        return "iPad"
+    if "windows" in ua:
+        return "Windows PC"
+    if "macintosh" in ua or "mac os" in ua:
+        return "Mac"
+    if "linux" in ua:
+        return "Linux"
+    return "Web Browser"
+
+
+class TeacherLoginLog(models.Model):
+    """Temporary latest login record per Class Teacher (deletes old row when a new login arrives)."""
+
+    STATUS_LOGGED_IN = "LOGGED_IN"
+    STATUS_LOGGED_OUT = "LOGGED_OUT"
+    STATUS_CHOICES = [
+        (STATUS_LOGGED_IN, "Logged In"),
+        (STATUS_LOGGED_OUT, "Logged Out"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    teacher = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="teacher_login_logs",
+    )
+    username = models.CharField(max_length=150, db_index=True)
+    teacher_name = models.CharField(max_length=150, blank=True, default="")
+    class_label = models.CharField(max_length=120, blank=True, default="")
+    portal = models.CharField(max_length=32, blank=True, default="TEACHER")
+    status = models.CharField(
+        max_length=32, choices=STATUS_CHOICES, default=STATUS_LOGGED_IN
+    )
+    device_label = models.CharField(max_length=120, blank=True, default="")
+    ip_address = models.CharField(max_length=64, blank=True, default="")
+    source = models.CharField(max_length=32, blank=True, default="LOCAL_PC")
+    logged_in_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        db_table = "teacher_login_logs"
+        ordering = ["-logged_in_at"]
+
+    def __str__(self) -> str:
+        return f"{self.username} ({self.status} @ {self.logged_in_at})"
+
+    @classmethod
+    def record_login(
+        cls,
+        user,
+        portal: str = "TEACHER",
+        ip_address: str = "",
+        user_agent: str = "",
+        status_val: str = STATUS_LOGGED_IN,
+        logged_in_at=None,
+        source: str | None = None,
+        using: str = "default",
+    ) -> "TeacherLoginLog":
+        import os
+        from django.db import transaction
+        from django.db.models import Q
+
+        ts = logged_in_at or timezone.now()
+        src = source or ("VERCEL_CLOUD" if os.getenv("VERCEL") else "LOCAL_PC")
+        divs = list(
+            Division.objects.using(using)
+            .filter(class_teacher=user, is_active=True)
+            .select_related("school_class")
+            .order_by("school_class__display_order", "name")
+        )
+        cls_lbl = ", ".join(
+            d.name
+            if (d.name or "").upper().startswith((d.school_class.name or "").upper())
+            else f"{d.school_class.name} - {d.name}"
+            for d in divs
+        )
+        t_name = (f"{user.first_name} {user.last_name}".strip() or user.username)[:150]
+        dev_lbl = detect_device_label(user_agent)[:120]
+
+        with transaction.atomic(using=using):
+            cls.objects.using(using).filter(
+                Q(teacher=user) | Q(username__iexact=user.username)
+            ).delete()
+            return cls.objects.using(using).create(
+                teacher=user,
+                username=user.username[:150],
+                teacher_name=t_name,
+                class_label=cls_lbl[:120],
+                portal=(portal or "TEACHER")[:32],
+                status=(status_val or cls.STATUS_LOGGED_IN)[:32],
+                device_label=dev_lbl,
+                ip_address=(ip_address or "")[:64],
+                source=src[:32],
+                logged_in_at=ts,
+            )
+
+    @classmethod
+    def mark_logged_out(cls, user, using: str = "default") -> int:
+        from django.db.models import Q
+
+        return (
+            cls.objects.using(using)
+            .filter(Q(teacher=user) | Q(username__iexact=user.username))
+            .update(status=cls.STATUS_LOGGED_OUT)
+        )
+

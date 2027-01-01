@@ -77,10 +77,25 @@ CREATE TABLE IF NOT EXISTS public.student_attendance (
     CONSTRAINT uniq_student_attendance_date UNIQUE (student_id, attendance_date)
 );
 
+CREATE TABLE IF NOT EXISTS public.teacher_login_logs (
+    id uuid PRIMARY KEY,
+    teacher_id integer NOT NULL REFERENCES public.auth_user(id) ON DELETE CASCADE,
+    username varchar(150) NOT NULL,
+    teacher_name varchar(150) NOT NULL DEFAULT '',
+    class_label varchar(120) NOT NULL DEFAULT '',
+    portal varchar(32) NOT NULL DEFAULT 'TEACHER',
+    status varchar(32) NOT NULL DEFAULT 'LOGGED_IN',
+    device_label varchar(120) NOT NULL DEFAULT '',
+    ip_address varchar(64) NOT NULL DEFAULT '',
+    source varchar(32) NOT NULL DEFAULT 'VERCEL_CLOUD',
+    logged_in_at timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE INDEX IF NOT EXISTS idx_sa_students_div ON public.students(division_id);
 CREATE INDEX IF NOT EXISTS idx_sa_students_status ON public.students(status);
 CREATE INDEX IF NOT EXISTS idx_sa_att_date_div ON public.student_attendance(attendance_date, division_id);
 CREATE INDEX IF NOT EXISTS idx_sa_att_status_date ON public.student_attendance(status, attendance_date);
+CREATE INDEX IF NOT EXISTS idx_teacher_login_logs_username ON public.teacher_login_logs(username);
 
 ALTER TABLE public.auth_user ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.attendance_userprofile ENABLE ROW LEVEL SECURITY;
@@ -89,4 +104,5 @@ ALTER TABLE public.divisions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.students ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.student_guardians ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.student_attendance ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.teacher_login_logs ENABLE ROW LEVEL SECURITY;
 

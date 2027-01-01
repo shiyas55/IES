@@ -38,6 +38,7 @@ from students.models import (
     StudentImportLog,
     StudentPhotoConfig,
     StudentTransport,
+    TeacherLoginLog,
 )
 from students.permissions import (
     CanAccessStudentsBilling,
@@ -1333,6 +1334,11 @@ def student_teacher_confirm_list_view(request):
             marked_by=Max("marked_by_username"),
         )
     }
+    today_local = timezone.localdate()
+    login_logs_list = list(TeacherLoginLog.objects.all().order_by("-logged_in_at"))
+    login_by_uid = {str(l.teacher_id): l for l in login_logs_list if l.teacher_id}
+    login_by_uname = {l.username.lower(): l for l in login_logs_list if l.username}
+
     all_classes = []
     entered_classes = []
     not_entered_classes = []
@@ -1352,6 +1358,21 @@ def student_teacher_confirm_list_view(request):
             teacher_name = f"{teacher_user.first_name} {teacher_user.last_name}".strip() or teacher_user.username
         teacher_phone = _safe_user_phone(teacher_user)
         teacher_wa = normalize_whatsapp_phone(teacher_phone) if teacher_phone else ""
+        t_log = None
+        if teacher_user:
+            t_log = login_by_uid.get(str(teacher_user.id)) or login_by_uname.get(teacher_user.username.lower())
+        if t_log and t_log.logged_in_at:
+            log_local_dt = timezone.localtime(t_log.logged_in_at)
+            if t_log.status == TeacherLoginLog.STATUS_LOGGED_OUT:
+                t_login_status = "LOGGED_OUT"
+            elif log_local_dt.date() == today_local:
+                t_login_status = "LOGGED_IN_TODAY"
+            else:
+                t_login_status = "LOGGED_IN"
+            t_last_login_iso = log_local_dt.isoformat()
+        else:
+            t_login_status = "NEVER"
+            t_last_login_iso = ""
         cls_lbl = _format_class_label(div_obj.school_class, div_obj)
         last_dt = stat.get("last_marked_at")
         entry_state = (
@@ -1382,8 +1403,15 @@ def student_teacher_confirm_list_view(request):
             "marked_by": stat.get("marked_by") or "",
             "last_marked_at": last_dt.isoformat() if last_dt else "",
             "teacher_name": teacher_name,
+            "teacher_username": teacher_user.username if teacher_user else "",
             "teacher_phone": teacher_phone,
             "teacher_wa_phone": teacher_wa,
+            "teacher_login_status": t_login_status,
+            "teacher_last_login_at": t_last_login_iso,
+            "teacher_login_portal": t_log.portal if t_log else "",
+            "teacher_login_device": t_log.device_label if t_log else "",
+            "teacher_login_source": t_log.source if t_log else "",
+            "teacher_login_ip": t_log.ip_address if t_log else "",
             "reminder_message": reminder_msg,
         }
         all_classes.append(entry)
@@ -1396,6 +1424,27 @@ def student_teacher_confirm_list_view(request):
                 not_entered_classes.append(entry)
             else:
                 entered_classes.append(entry)
+
+    serialized_login_logs = [
+        {
+            "id": str(l.id),
+            "username": l.username,
+            "teacher_name": l.teacher_name,
+            "class_label": l.class_label,
+            "portal": l.portal,
+            "status": l.status,
+            "device_label": l.device_label,
+            "ip_address": l.ip_address,
+            "source": l.source,
+            "logged_in_at": timezone.localtime(l.logged_in_at).isoformat() if l.logged_in_at else "",
+            "logged_in_today": bool(
+                l.logged_in_at
+                and timezone.localtime(l.logged_in_at).date() == today_local
+                and l.status != TeacherLoginLog.STATUS_LOGGED_OUT
+            ),
+        }
+        for l in login_logs_list
+    ]
 
     return Response({
         "date": target_date.isoformat(),
@@ -1413,6 +1462,57 @@ def student_teacher_confirm_list_view(request):
         "not_entered_count": len(not_entered_classes),
         "all_marked_count": sum(1 for c in all_classes if c["marked_count"] > 0),
         "all_not_marked_count": sum(1 for c in all_classes if c["marked_count"] == 0),
+        "all_logged_in_today_count": sum(1 for c in all_classes if c["teacher_login_status"] == "LOGGED_IN_TODAY"),
+        "teacher_login_logs": serialized_login_logs,
+    })
+
+
+@api_view(["GET", "DELETE"])
+@permission_classes([IsStudentAdmin])
+def student_teacher_login_logs_view(request):
+    """View or clear temporary Class Teacher last login logs."""
+    if request.method == "DELETE":
+        deleted_count, _ = TeacherLoginLog.objects.all().delete()
+        from attendance.services.cloud_sync_service import is_supabase_target_available
+
+        if is_supabase_target_available():
+            try:
+                TeacherLoginLog.objects.using("supabase").all().delete()
+            except Exception:
+                pass
+        _audit(
+            request,
+            "CLEAR_TEACHER_LOGIN_LOGS",
+            "TeacherLoginLog",
+            "all",
+            f"Cleared {deleted_count} temporary teacher login log(s).",
+        )
+        return Response({"ok": True, "deleted_count": deleted_count})
+
+    today_local = timezone.localdate()
+    logs = list(TeacherLoginLog.objects.all().order_by("-logged_in_at"))
+    return Response({
+        "count": len(logs),
+        "results": [
+            {
+                "id": str(l.id),
+                "username": l.username,
+                "teacher_name": l.teacher_name,
+                "class_label": l.class_label,
+                "portal": l.portal,
+                "status": l.status,
+                "device_label": l.device_label,
+                "ip_address": l.ip_address,
+                "source": l.source,
+                "logged_in_at": timezone.localtime(l.logged_in_at).isoformat() if l.logged_in_at else "",
+                "logged_in_today": bool(
+                    l.logged_in_at
+                    and timezone.localtime(l.logged_in_at).date() == today_local
+                    and l.status != TeacherLoginLog.STATUS_LOGGED_OUT
+                ),
+            }
+            for l in logs
+        ],
     })
 
 
