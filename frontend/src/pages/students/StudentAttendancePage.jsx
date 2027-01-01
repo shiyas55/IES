@@ -199,6 +199,51 @@ export default function StudentAttendancePage({ userRole }) {
     }
   };
 
+  const handleSendAllAssignedTeachers = async () => {
+    const targets = (confirmData?.groups || [])
+      .map((grp) => ({
+        grp,
+        phone: (teacherPhoneDrafts[grp.group_key] ?? grp.teacher_phone ?? "").trim(),
+        name: teacherNameDrafts[grp.group_key] ?? (grp.teacher_name || `${grp.class_label} Teacher`),
+      }))
+      .filter((t) => Boolean(t.phone));
+    if (targets.length === 0) {
+      alert("No assigned teacher WhatsApp numbers found. Assign numbers under 'Assign Class Teachers' first.");
+      return;
+    }
+    if (
+      !window.confirm(
+        `Send each class absent confirmation list via WhatsApp to its assigned Class Teacher (${targets.length} class(es))?`
+      )
+    ) {
+      return;
+    }
+    setSendingConfirmKey("ALL_ASSIGNED");
+    setMsg("");
+    let sent = 0;
+    let failed = 0;
+    try {
+      for (const item of targets) {
+        try {
+          await studentsApi.sendTeacherConfirmWhatsApp({
+            date: activeDate,
+            phone: item.phone,
+            recipient_name: item.name,
+            message: item.grp.message,
+            division_id: item.grp.division_id || "",
+            save_teacher_phone: true,
+          });
+          sent += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      setMsg(`Sent class absent confirmation lists: ${sent} sent${failed ? `, ${failed} failed` : ""}.`);
+    } finally {
+      setSendingConfirmKey("");
+    }
+  };
+
   const handleSaveClassTeacherAssign = async (cls, div) => {
     const draft = assignDrafts[div.id] || {};
     const teacherName = draft.teacher_name !== undefined ? draft.teacher_name : div.class_teacher_name || "";
@@ -947,6 +992,21 @@ export default function StudentAttendancePage({ userRole }) {
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {userRole === "ADMIN" && (
+                    <button
+                      type="button"
+                      disabled={sendingConfirmKey !== ""}
+                      onClick={handleSendAllAssignedTeachers}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      {sendingConfirmKey === "ALL_ASSIGNED"
+                        ? "Sending to Teachers..."
+                        : `Send Each Class to Assigned Teacher (${
+                            confirmData.groups.filter((g) => (teacherPhoneDrafts[g.group_key] ?? g.teacher_phone ?? "").trim()).length
+                          })`}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => handleCopyConfirmText("ALL", confirmData.combined_message)}
