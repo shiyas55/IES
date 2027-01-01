@@ -147,6 +147,14 @@ def sync_students_from_gjschool(
     skipped_count = 0
     photos_synced = 0
 
+    from attendance.models import AuditLog
+
+    deleted_adms = {
+        clean_admission_number(x)
+        for x in AuditLog.objects.filter(action="DELETE_STUDENT").values_list("target_id", flat=True)
+        if x
+    }
+
     with transaction.atomic():
         year_obj, _ = AcademicYear.objects.get_or_create(
             name=academic_year_name or "2026-27",
@@ -160,7 +168,7 @@ def sync_students_from_gjschool(
         for row in snapshot.students:
             adm_no = clean_admission_number(row.get("admission_number"))
             full_name = clean_text(row.get("full_name"))
-            if not adm_no or not full_name:
+            if not adm_no or not full_name or adm_no in deleted_adms:
                 skipped_count += 1
                 continue
 
